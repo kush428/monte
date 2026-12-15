@@ -37,8 +37,8 @@ pub struct StrategyEngine {
     /// This strategy's feeds as indices into the engine a cycle runs against.
     pub(crate) feed_indices: FeedIndices,
     /// Whether each of this strategy's feeds, in `feed_indices` order, was
-    /// crossed at the last cycle. A feed newly crossed cancels every open
-    /// order.
+    /// crossed at the last cycle, a book it does not need never. A feed newly
+    /// crossed cancels every open order.
     pub(crate) feeds_crossed: Vec<bool>,
     /// The same feeds by instrument, rebuilt only when one changes.
     pub(crate) crossed_feeds: BTreeSet<InstrumentId>,
@@ -206,7 +206,8 @@ impl StrategyEngine {
             }
         }
 
-        let feed_indices = FeedIndices::new(&market_data);
+        let feed_indices =
+            FeedIndices::new(&market_data, |instrument| config.feed_requires_book(instrument));
         let feeds_crossed = vec![false; market_data.feeds.len()];
         let own_resting_order_instruments = if options.feeds_show_own_orders {
             market_data.own_resting_order_instruments()
@@ -247,7 +248,9 @@ impl StrategyEngine {
     /// Whether every feed in this strategy's config has been seeded by a
     /// snapshot. A book built from incremental updates alone is missing
     /// whatever was already resting when the consumer connected, which is the
-    /// depth nearest the touch, so it is too thin and usually too wide.
+    /// depth nearest the touch, so it is too thin and usually too wide. A
+    /// book the strategy does not need asks only that the feed is neither
+    /// stale nor gapped (`requires_book`).
     pub fn feeds_valid(&self) -> bool {
         self.feeds_valid_with(&self.market_data)
     }
@@ -256,32 +259,27 @@ impl StrategyEngine {
     /// which for a strategy in a batch run is the one it shares with the
     /// others. Only this strategy's own feeds are considered.
     fn feeds_valid_with(&self, market_data: &MarketDataEngine) -> bool {
-        self.feed_indices
-            .in_engine(market_data)
-            .iter()
-            .all(|index| index.is_some_and(|index| market_data.feeds.is_valid_at(index)))
+        self.feed_indices.needs_met(market_data)
     }
 
     /// Map this strategy's feeds into the engine it shares with the others in
-    /// a batch run, before a cycle against it.
+    /// a batch run, before a cycle against it, and note the books there.
     fn index_feeds_in(&mut self, shared_market_data: &MarketDataEngine) {
         self.feed_indices
             .index_in(&self.market_data, shared_market_data);
+        self.feed_indices.note_book_data(shared_market_data);
     }
 
     /// The feeds still waiting for their first snapshot, which is what an
-    /// operator sees when a strategy has not started.
+    /// operator sees when a strategy has not started. Each is listed while
+    /// it holds the strategy, as `feeds_valid` judges it.
     pub fn unseeded_feeds(&self) -> Vec<&InstrumentId> {
         self.unseeded_feeds_in(&self.market_data)
     }
 
     /// The same, against a market data engine shared with other strategies.
     pub fn unseeded_feeds_in(&self, shared: &MarketDataEngine) -> Vec<&InstrumentId> {
-        self.market_data
-            .feeds
-            .keys()
-            .filter(|instrument| !shared.feed_is_valid(instrument))
-            .collect()
+        self.feed_indices.needs_unmet(&self.market_data, shared)
     }
 
     #[cfg(feature = "profiling")]
@@ -476,6 +474,8 @@ impl StrategyEngine {
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
         self.index_feeds_in(shared_market_data);
         let feeds_valid = self.feeds_valid_with(shared_market_data);
+        let with_empty = self.with_empty_books(books);
+        let books = &*with_empty;
         self.collect_cycle_from(
             CycleNotifications::Omit(signal_notifications),
             timestamp,
@@ -514,6 +514,8 @@ impl StrategyEngine {
         let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
         self.index_feeds_in(shared_market_data);
         let feeds_valid = self.feeds_valid_with(shared_market_data);
+        let with_empty = self.with_empty_books(books);
+        let books = &*with_empty;
         self.collect_cycle_from(
             CycleNotifications::Omit(signal_notifications),
             timestamp,
@@ -545,6 +547,8 @@ impl StrategyEngine {
         }
         self.index_feeds_in(shared_market_data);
         let feeds_valid = self.feeds_valid_with(shared_market_data);
+        let with_empty = self.with_empty_books(books);
+        let books = &*with_empty;
         self.collect_signal_tail_from(
             timestamp,
             cycle,
@@ -731,9 +735,8 @@ impl StrategyEngine {
         };
         let mut changed = false;
         let mut newly_crossed = false;
-        let indices = self.feed_indices.in_engine(market_data);
-        for (was_crossed, index) in self.feeds_crossed.iter_mut().zip(indices) {
-            let crossed = index.is_some_and(|index| market_data.feeds.at(index).is_crossed());
+        let crossed_now = self.feed_indices.needed_books_crossed(market_data);
+        for (was_crossed, crossed) in self.feeds_crossed.iter_mut().zip(crossed_now) {
             if crossed != *was_crossed {
                 changed = true;
                 newly_crossed |= crossed;
@@ -808,6 +811,8 @@ impl StrategyEngine {
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,
         books: &BTreeMap<InstrumentId, BookEvent>,
     ) -> Result<Vec<StrategyEngineOrderEventCycle>, OrderManagerError> {
+        let with_empty = self.with_empty_books(books);
+        let books = &*with_empty;
         #[cfg(feature = "profiling")]
         let order_event_start = profile_start(self.profile.enabled());
         let prior_mode = self.strategy.state.mode;
@@ -1507,7 +1512,10 @@ impl StrategyEngine {
     fn aggregate_books(&mut self) -> BTreeMap<InstrumentId, BookEvent> {
         #[cfg(feature = "profiling")]
         let start = profile_start(self.profile.enabled());
-        let books = self.actor_books();
+        self.feed_indices.note_book_data(&self.market_data);
+        let mut books = self.actor_books();
+        let empty: Vec<_> = self.empty_books(&books).collect();
+        books.extend(empty);
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.aggregate_books, start);
         books

@@ -16,6 +16,9 @@
   after a feed's publisher session changes, which re-seeds it.
 - **A recorder that stops publishing goes stale on the wall clock;** a wrong
   book that does not cross stays valid.
+- **A strategy can say it does not need a feed's book** (`requires_book:
+  false`): it holds no Actor back unless stale or gapped, and an Actor on
+  its instrument quotes it empty once it has shown any book at all.
 
 How each venue's book is built: [Market Data Feeds](market-data-feeds.md).
 Which clock age reads: [Timestamps](../concepts/timestamps.md).
@@ -29,6 +32,7 @@ Which clock age reads: [Timestamps](../concepts/timestamps.md).
     - [Silent feeds](#silent-feeds)
   - [Crossed](#crossed)
   - [Gapped](#gapped)
+- [A book the strategy does not need](#a-book-the-strategy-does-not-need)
 - [Where validity shows](#where-validity-shows)
 - [What does not make a feed invalid](#what-does-not-make-a-feed-invalid)
 
@@ -36,7 +40,9 @@ Which clock age reads: [Timestamps](../concepts/timestamps.md).
 
 `MarketDataEngine::feed_is_valid` is the one place that decides: a feed is
 valid when it is seeded, not stale, not gapped, and not crossed. While any
-feed in a strategy's config is invalid:
+feed in a strategy's config is invalid (for a feed whose book the strategy
+does not need, see [A book the strategy does not
+need](#a-book-the-strategy-does-not-need)):
 
 - No Actor is evaluated, so no Actor submits, modifies, or cancels an order.
 - PnL is still marked, so an operator sees the current value of any position
@@ -334,6 +340,40 @@ What counts:
   session numbers from zero, so one whose first envelope here is past zero
   lost the ones before it, and is a gap like any other (logged as
   `publisher_sequence began a new session at <seen>`).
+
+## A book the strategy does not need
+
+Some books a strategy can quote without:
+
+- **Its own venue's book, when it is the only maker there.** The book holds
+  only the strategy's orders, so it is empty before the first quote and
+  again whenever the strategy cancels them all. A recorder that publishes
+  such a book as snapshots with no levels leaves the feed unseeded (see
+  [Not yet seeded](#not-yet-seeded)), so holding the strategy for it would
+  stop it for good: the quotes that would seed the book never go out.
+- **A reference book its Signals fall back from** when it has none, such as an
+  equity feed outside trading hours.
+
+`requires_book: false` in the strategy's
+[feed settings](../concepts/strategies/config.md#feed-settings) says so. For
+that feed:
+
+- Neither not yet seeded nor crossed holds the strategy back, nor cancels
+  anything, and the feed is not listed as unseeded. Order events keep waking
+  Actors.
+- Its updates are still applied, and its Signals read the book as it is. A
+  Signal that needs both sides is invalid while one is missing, and an Actor
+  valued by it acts as on any invalid valuation.
+- An Actor quoting its instrument runs while the book has no levels, against
+  an empty book, once the feed has shown any book data, which a snapshot
+  with no levels counts as. Until then that Actor alone waits, so it never
+  quotes a book it has not seen. Without the setting such an Actor is
+  skipped, even on a seeded feed whose levels have all gone, except in a
+  cancel-only mode.
+- Stale and gapped still hold the strategy and cancel open orders: they say
+  the feed stopped or lost messages, not what its book holds.
+- The strategy status still reports the feed's own `valid`, `crossed`, and
+  so on, so a feed can show invalid while the strategy quotes.
 
 ## Where validity shows
 
