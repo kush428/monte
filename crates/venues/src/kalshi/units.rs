@@ -172,7 +172,7 @@ impl KalshiMarketRules {
                 "quantity {quantity} (wire {wire_qty}) exceeds 2-decimal Kalshi precision"
             )));
         }
-        if lots % self.qty_step_lots != 0 {
+        if !lots.is_multiple_of(self.qty_step_lots) {
             return Err(RejectReason::InvalidSize(format!(
                 "quantity {quantity} (wire {}) is not a multiple of wire step {} on {}",
                 format_qty_lots(lots),

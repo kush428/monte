@@ -523,11 +523,7 @@ impl KalshiRestClient {
                 KalshiCategory::Perp => None,
             },
         };
-        let mut query: Vec<(&str, String)> = Vec::new();
-        query.push((
-            "subaccount",
-            params.subaccount.unwrap_or_default().to_string(),
-        ));
+        let query = [("subaccount", params.subaccount.unwrap_or_default().to_string())];
         let url = format!("{}{}", self.base_url, rel_path);
         let start_ts = now_ns();
         let resp = match self

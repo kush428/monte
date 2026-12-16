@@ -727,9 +727,7 @@ fn handle_ws_text(
             "Kalshi User WS error frame: {text}"
         )));
     }
-    let Some(raw_msg) = frame.msg else {
-        return None;
-    };
+    let raw_msg = frame.msg?;
     match frame.msg_type {
         "fill" => {
             let msg: WsFillMsg<'_> = match serde_json::from_str(raw_msg.get()) {

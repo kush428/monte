@@ -55,7 +55,7 @@ use monte_venues::kalshi::{
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::time::{Duration, Instant, interval, sleep_until};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -390,7 +390,7 @@ impl MarketRuntime {
     fn new(
         market: &MarketConfig,
         category: KalshiCategory,
-        data_dir: &PathBuf,
+        data_dir: &Path,
         schema: &'static Schema,
         codec: Codec,
         recording_start_ns: i64,
@@ -1332,7 +1332,6 @@ mod tests {
     fn generate_reconstructed_fixtures() {
         use apache_avro::Writer;
         use std::fs::{self, File};
-        use std::path::Path;
 
         let schema = Schema::parse_str(include_str!("../schemas/kalshi_market_event.avsc"))
             .expect("schema must parse");
