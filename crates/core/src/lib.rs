@@ -48,12 +48,20 @@ const SPOT_QUOTES_ENDING_IN_P: &[&str] = &["GBP"];
 /// (Binance, Bybit) a spot pair quoted in a currency ending in `P` does too;
 /// those are spot. If a full `POLYMARKET.` instrument ID is passed, it always
 /// returns `false` because Polymarket lists only prediction-market tokens.
+/// If a full `KALSHI.` instrument ID is passed, only the `PERP.` namespace
+/// (`KALSHI.PERP.<TICKER>`) is a perp; event tickers (`KALSHI.<TICKER>`) are
+/// never perps even if they happen to end in `P`.
 pub fn is_perp_symbol(symbol: &str) -> bool {
-    if symbol
-        .split_once('.')
-        .is_some_and(|(venue, _)| venue.eq_ignore_ascii_case("POLYMARKET"))
-    {
-        return false;
+    if let Some((venue, rest)) = symbol.split_once('.') {
+        if venue.eq_ignore_ascii_case("POLYMARKET") {
+            return false;
+        }
+        if venue.eq_ignore_ascii_case("KALSHI") {
+            return rest.starts_with("PERP.");
+        }
+    }
+    if symbol.starts_with("PERP.") {
+        return true;
     }
     symbol.ends_with('P')
         && !SPOT_QUOTES_ENDING_IN_P
@@ -63,13 +71,18 @@ pub fn is_perp_symbol(symbol: &str) -> bool {
 
 /// Whether a full `EXCHANGE.SYMBOL` instrument ID names a perpetual swap.
 /// Venues that never list perpetuals (such as `POLYMARKET`) always return
-/// `false` regardless of the symbol suffix.
+/// `false` regardless of the symbol suffix. On `KALSHI`, perpetuals live under
+/// the `PERP.` namespace (`KALSHI.PERP.<TICKER>`), while event contracts are
+/// `KALSHI.<TICKER>`.
 pub fn is_perp_instrument(instrument: &str) -> bool {
     let Some((venue, symbol)) = instrument.split_once('.') else {
         return is_perp_symbol(instrument);
     };
     if venue.eq_ignore_ascii_case("POLYMARKET") {
         return false;
+    }
+    if venue.eq_ignore_ascii_case("KALSHI") {
+        return symbol.starts_with("PERP.");
     }
     is_perp_symbol(symbol)
 }
@@ -395,6 +408,11 @@ mod is_perp_symbol_tests {
             ("BTCGBP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172", false),
+            ("KALSHI.KXTRUMP", false),
+            ("KALSHI.PERP.BTCUSDP", true),
+            ("PERP.BTCUSDP", true),
+            ("KALSHI.PERP.USDJPYP", true),
+            ("KALSHI.PERP.BRENTUSDP", true),
         ] {
             assert_eq!(is_perp_symbol(symbol), perp, "{symbol}");
         }
@@ -408,6 +426,10 @@ mod is_perp_symbol_tests {
             ("HYPERLIQUID.XYZ.TSLAUSDCP", true),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172", false),
+            ("KALSHI.KXBTC-26DEC31-T100000", false),
+            ("KALSHI.KXTRUMP", false),
+            ("KALSHI.PERP.BTCUSDP", true),
+            ("KALSHI.PERP.XRPUSDP", true),
         ] {
             assert_eq!(is_perp_instrument(instrument), perp, "{instrument}");
         }

@@ -633,6 +633,7 @@ fn trace_source_exchange(exchange: &SourceExchange) -> String {
         SourceExchange::Perpl => "PERPL".to_owned(),
         SourceExchange::Polymarket => "POLYMARKET".to_owned(),
         SourceExchange::Qfex => "QFEX".to_owned(),
+        SourceExchange::Kalshi => "KALSHI".to_owned(),
         SourceExchange::Travix => "TRAVIX".to_owned(),
         SourceExchange::Crystal => "CRYSTAL".to_owned(),
         SourceExchange::HelloTrade => "HELLOTRADE".to_owned(),
