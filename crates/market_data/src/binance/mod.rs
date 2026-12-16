@@ -257,7 +257,7 @@ impl CategoryApp {
 
         let stop_at = self.run_seconds.map(|duration| Instant::now() + duration);
         let mut last_message = Instant::now();
-        let mut last_data = Instant::now();
+        let mut last_data = last_message;
         let mut heartbeat =
             tokio::time::interval_at(Instant::now() + HEARTBEAT_PERIOD, HEARTBEAT_PERIOD);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -333,7 +333,7 @@ impl CategoryApp {
                         last_message = Instant::now();
                         match message.context("Binance websocket error")? {
                             Message::Text(text) => {
-                                last_data = Instant::now();
+                                last_data = last_message;
                                 if self.spot_sbe {
                                     self.handle_sbe_text(&text)?;
                                 } else {
@@ -341,7 +341,7 @@ impl CategoryApp {
                                 }
                             }
                             Message::Binary(bytes) => {
-                                last_data = Instant::now();
+                                last_data = last_message;
                                 if self.spot_sbe {
                                     self.handle_sbe(&bytes, received_timestamp_ns)?;
                                 } else {
