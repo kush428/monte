@@ -202,10 +202,10 @@ MARKET_DIR_LAYOUTS: dict[str, tuple[frozenset[str], int, int]] = {
     "afperps": (frozenset({"order_events", "orderbook_snapshots", "funding"}), 1, 3),
     "kuru": (frozenset({"incremental", "snapshot"}), 1, 3),
     "kuru2": (frozenset({"incremental", "snapshot"}), 1, 3),
-    "perpl": (frozenset({"order_events", "orderbook_snapshots"}), 1, 3),
     "univ3": (frozenset({"incremental", "snapshot"}), 2, 4),
     "univ4": (frozenset({"incremental", "snapshot"}), 2, 4),
     "slipstream": (frozenset({"incremental", "snapshot"}), 2, 4),
+    "pendle": (frozenset({"incremental", "snapshot"}), 2, 4),
     "coinbase": (frozenset({"events"}), 1, 3),
     "cdc": (frozenset({"events"}), 1, 3),
     "kraken": (frozenset({"events"}), 1, 3),
@@ -234,6 +234,31 @@ MARKET_DIR_LAYOUTS: dict[str, tuple[frozenset[str], int, int]] = {
     "lighter": (frozenset({"events"}), 2, 4),
     "atlas": (frozenset({"events"}), 2, 4),
     "kalshi": (frozenset({"events"}), 2, 4),
+    "tardis": (frozenset({"events"}), 2, 4),
+}
+
+# Tardis archives live under `tardis/<tardis_exchange>/events/<symbol>/...`
+# while their segment headers carry the underlying venue's canonical instrument ID.
+TARDIS_EXCHANGE_VENUES: dict[str, str] = {
+    "binance": "BINANCE",
+    "binance-futures": "BINANCE",
+    "bitget": "BITGET",
+    "bitget-futures": "BITGET",
+    "bybit-spot": "BYBIT",
+    "bybit": "BYBIT",
+    "coinbase": "COINBASE",
+    "crypto-com": "CDC",
+    "gate-io": "GATE",
+    "gate-io-futures": "GATE",
+    "hyperliquid": "HYPERLIQUID",
+    "kraken": "KRAKEN",
+    "kucoin": "KUCOIN",
+    "kucoin-futures": "KUCOIN",
+    "lighter": "LIGHTER",
+    "okex": "OKX",
+    "okex-swap": "OKX",
+    "polymarket": "POLYMARKET",
+    "upbit": "UPBIT",
 }
 
 
@@ -252,6 +277,8 @@ def classify_partition(
     if not prefix:
         return None
     exchange = prefix[0].lower()
+    if exchange == "external":
+        return _classify_external_partition(prefix, segment_path=segment_path)
     layout = MARKET_DIR_LAYOUTS.get(exchange)
     if layout is None:
         return None
@@ -265,7 +292,12 @@ def classify_partition(
         matched_depth = 3
     else:
         return None
-    venue = exchange.upper()
+    if exchange == "tardis":
+        venue = TARDIS_EXCHANGE_VENUES.get(prefix[1].lower())
+        if venue is None:
+            return None
+    else:
+        venue = exchange.upper()
     instrument = header_instrument(segment_path) or _sidecar_instrument(segment_path)
     if instrument is None:
         market_dir = "/".join(prefix[:matched_depth])
@@ -280,6 +312,47 @@ def classify_partition(
             f"not a {venue} instrument"
         )
     return _key(venue, symbol), stream
+
+
+def _classify_external_partition(
+    prefix: tuple[str, ...],
+    *,
+    segment_path: Path | None = None,
+) -> tuple[PartitionKey, str] | None:
+    """Classify an `external/<exchange>/<instrument>/<channel>` partition."""
+    if len(prefix) != 4:
+        return None
+    _, exchange_dir, instrument_dir, channel = prefix
+    if not exchange_dir or not instrument_dir or not channel:
+        return None
+    instrument = header_instrument(segment_path) or _sidecar_instrument(segment_path)
+    if instrument is None:
+        market_dir = "/".join(prefix)
+        raise UnresolvedMarketError(
+            f"unresolved external market directory {market_dir}: no segment header "
+            f"market_definition and no {LEGACY_MARKET_FILE}"
+        )
+    found_venue, _, symbol = instrument.partition(".")
+    if found_venue.lower() != exchange_dir.lower() or not symbol:
+        raise UnresolvedMarketError(
+            f"external market directory {'/'.join(prefix)} names {instrument}, "
+            f"not a {exchange_dir.upper()} instrument"
+        )
+    catalog_channel = (
+        f"external_{channel}"
+        if exchange_dir.lower() in MARKET_DIR_LAYOUTS
+        and (channel == DEFAULT_CHANNEL or channel.startswith("external_"))
+        else channel
+    )
+    return (
+        PartitionKey(
+            exchange=found_venue.upper(),
+            instrument=symbol,
+            channel=catalog_channel,
+            date="",
+        ),
+        "events",
+    )
 
 
 def _sidecar_instrument(segment_path: Path | None) -> str | None:

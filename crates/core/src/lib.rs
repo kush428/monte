@@ -46,18 +46,23 @@ const SPOT_QUOTES_ENDING_IN_P: &[&str] = &["GBP"];
 /// (`BTCUSDTP` in `BINANCE.BTCUSDTP`), names a perp. Naming rules end a
 /// perp's symbol in `P`, but on a venue that names spot by the raw pair
 /// (Binance, Bybit) a spot pair quoted in a currency ending in `P` does too;
-/// those are spot. If a full `POLYMARKET.` instrument ID is passed, it always
-/// returns `false` because Polymarket lists only prediction-market tokens.
-/// If a full `KALSHI.` instrument ID is passed, only the `PERP.` namespace
-/// (`KALSHI.PERP.<TICKER>`) is a perp; event tickers (`KALSHI.<TICKER>`) are
-/// never perps even if they happen to end in `P`.
+/// those are spot. `PENDLE.` and `POLYMARKET.` instruments and `OUTCOME.`
+/// symbols/instruments (such as Hyperliquid HIP-4 outcomes) always return
+/// `false`.
+/// Kalshi uses the `PERP.` namespace for perps, even when an event ticker ends in `P`.
 pub fn is_perp_symbol(symbol: &str) -> bool {
-    if let Some((venue, rest)) = symbol.split_once('.') {
-        if venue.eq_ignore_ascii_case("POLYMARKET") {
+    if let Some((first, tail)) = symbol.split_once('.') {
+        if first.eq_ignore_ascii_case("POLYMARKET")
+            || first.eq_ignore_ascii_case("PENDLE")
+            || first.eq_ignore_ascii_case("OUTCOME")
+            || tail
+                .split_once('.')
+                .is_some_and(|(ns, _)| ns.eq_ignore_ascii_case("OUTCOME"))
+        {
             return false;
         }
-        if venue.eq_ignore_ascii_case("KALSHI") {
-            return rest.starts_with("PERP.");
+        if first.eq_ignore_ascii_case("KALSHI") {
+            return tail.starts_with("PERP.");
         }
     }
     if symbol.starts_with("PERP.") {
@@ -70,15 +75,14 @@ pub fn is_perp_symbol(symbol: &str) -> bool {
 }
 
 /// Whether a full `EXCHANGE.SYMBOL` instrument ID names a perpetual swap.
-/// Venues that never list perpetuals (such as `POLYMARKET`) always return
-/// `false` regardless of the symbol suffix. On `KALSHI`, perpetuals live under
-/// the `PERP.` namespace (`KALSHI.PERP.<TICKER>`), while event contracts are
-/// `KALSHI.<TICKER>`.
+/// Venues that never list perpetuals (such as `PENDLE` and `POLYMARKET`)
+/// always return `false` regardless of the symbol suffix.
+/// Kalshi perpetuals use the `KALSHI.PERP.` namespace.
 pub fn is_perp_instrument(instrument: &str) -> bool {
     let Some((venue, symbol)) = instrument.split_once('.') else {
         return is_perp_symbol(instrument);
     };
-    if venue.eq_ignore_ascii_case("POLYMARKET") {
+    if venue.eq_ignore_ascii_case("POLYMARKET") || venue.eq_ignore_ascii_case("PENDLE") {
         return false;
     }
     if venue.eq_ignore_ascii_case("KALSHI") {
@@ -214,6 +218,18 @@ id_type!(VenueOrderId, allocated_id);
 
 /// Event timestamp in nanoseconds since the Unix epoch.
 pub type Timestamp = u64;
+
+/// One completed interval. Prices are in quote per base and volume is in base.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Candle {
+    pub start_ns: Timestamp,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionLifecycleTimestamps {
@@ -413,23 +429,32 @@ mod is_perp_symbol_tests {
             ("PERP.BTCUSDP", true),
             ("KALSHI.PERP.USDJPYP", true),
             ("KALSHI.PERP.BRENTUSDP", true),
+            ("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", false),
+            ("PENDLE.143.YT_SUSDE_28JAN2027_9BF15P", false),
+            ("OUTCOME.53892_YES", false),
+            ("OUTCOME.70373_NOP", false),
+            ("HYPERLIQUID.OUTCOME.70373_NOP", false),
         ] {
             assert_eq!(is_perp_symbol(symbol), perp, "{symbol}");
         }
     }
 
     #[test]
-    fn polymarket_instruments_are_never_perps() {
+    fn polymarket_and_pendle_instruments_are_never_perps() {
         for (instrument, perp) in [
             ("BINANCE.BTCUSDTP", true),
             ("BINANCE.BTCGBP", false),
             ("HYPERLIQUID.XYZ.TSLAUSDCP", true),
+            ("HYPERLIQUID.OUTCOME.53892_YES", false),
+            ("HYPERLIQUID.OUTCOME.70373_NOP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP", false),
             ("POLYMARKET.BTC-UPDOWN-5M-1796977800_UP_6C76E172", false),
             ("KALSHI.KXBTC-26DEC31-T100000", false),
             ("KALSHI.KXTRUMP", false),
             ("KALSHI.PERP.BTCUSDP", true),
             ("KALSHI.PERP.XRPUSDP", true),
+            ("PENDLE.143.PT_SUSDE_28JAN2027_9BF15C", false),
+            ("PENDLE.143.YT_SUSDE_28JAN2027_9BF15P", false),
         ] {
             assert_eq!(is_perp_instrument(instrument), perp, "{instrument}");
         }
@@ -505,9 +530,9 @@ mod id_tests {
 
     #[test]
     fn equal_instrument_ids_share_one_allocation_however_they_are_made() {
-        let parsed: InstrumentId = serde_json::from_str("\"PERPL.BTCAUSDP\"").unwrap();
-        let from_string = InstrumentId::from(String::from("PERPL.BTCAUSDP"));
-        let from_str = InstrumentId::from("PERPL.BTCAUSDP");
+        let parsed: InstrumentId = serde_json::from_str("\"KURU2.MONUSDC\"").unwrap();
+        let from_string = InstrumentId::from(String::from("KURU2.MONUSDC"));
+        let from_str = InstrumentId::from("KURU2.MONUSDC");
         assert!(Arc::ptr_eq(&parsed.0, &from_string.0));
         assert!(Arc::ptr_eq(&parsed.0, &from_str.0));
         // A renamed venue's old name lands on the current name's allocation.

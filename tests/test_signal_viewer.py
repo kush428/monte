@@ -676,6 +676,42 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn('<span class="quantity-frac">22</span>', result["decimal"])
         self.assertIn('title="1276.216036"', result["decimal"])
 
+    def test_order_book_ladder_caps_continuous_amm_prices_to_eight_decimals(self) -> None:
+        result = _run_order_book_js(
+            """
+            function frameBooks(frame) { return frame.books || []; }
+            const book = {
+              instrument: "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+              bids: [
+                { price: 0.010494236030751503, quantity: 12724.55 },
+                { price: 0.010494236010751503, quantity: 10 },
+                { price: 0.01047341169209448, quantity: 16302.95 },
+              ],
+              asks: [
+                { price: 0.010926566273688043, quantity: 3589.04 },
+                { price: 0.011080896531677986, quantity: 16385.29 },
+              ],
+              best_bid: { price: 0.010494236030751503, quantity: 12724.55 },
+              best_ask: { price: 0.010926566273688043, quantity: 3589.04 },
+            };
+            bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
+            const meta = bookMeta(book);
+            this.__result = {
+              priceDecimals: meta.priceDecimals,
+              displayedQuantity: sideMap(book.bids).get(priceInt(book.bids[0].price)).quantity,
+              originalQuantity: book.bids[0].quantity,
+              renderedAsk: formatBookNumber(priceFromInt(priceInt(0.011080896531677986)), meta.priceDecimals),
+              renderedBid: formatBookNumber(priceFromInt(priceInt(0.010494236030751503)), meta.priceDecimals),
+            };
+            """
+        )
+
+        self.assertEqual(result["priceDecimals"], 8)
+        self.assertEqual(result["displayedQuantity"], 12734.55)
+        self.assertEqual(result["originalQuantity"], 12724.55)
+        self.assertEqual(result["renderedAsk"], "0.01108090")
+        self.assertEqual(result["renderedBid"], "0.01049424")
+
     def test_multi_level_book_updates_render_compact_table_and_collapse_past_ten(self) -> None:
         result = _run_viewer_js(
             """
@@ -1046,7 +1082,7 @@ class SignalViewerTests(unittest.TestCase):
                   timestamp_ns: 201,
                   frame_index: 20,
                   record_index: 1,
-                  instrument: "PERPL.MONAUSDP",
+                  instrument: "CRYSTAL.MONUSDC",
                   position_instr_after_fill: 12000,
                 },
               ],
@@ -1056,14 +1092,14 @@ class SignalViewerTests(unittest.TestCase):
             this.__result = {
               beforeKuru: beforeFill.get("KURU1.MONUSDC"),
               afterKuru: afterFill.get("KURU1.MONUSDC"),
-              afterPerpl: afterFill.get("PERPL.MONAUSDP"),
+              afterCrystal: afterFill.get("CRYSTAL.MONUSDC"),
             };
             """
         )
 
         self.assertEqual(result["beforeKuru"], -1000)
         self.assertEqual(result["afterKuru"], -2000)
-        self.assertEqual(result["afterPerpl"], 12000)
+        self.assertEqual(result["afterCrystal"], 12000)
 
     def test_signal_tree_starts_collapsed_and_state_survives_packet_rerender(self) -> None:
         result = _run_viewer_js(
@@ -1641,13 +1677,91 @@ class SignalViewerTests(unittest.TestCase):
                 server.shutdown()
 
     def test_simulation_viewer_marks_multi_instrument_books_as_traded(self) -> None:
-        fixture = (
-            self.FIXTURES
-            / "simulations"
-            / "kuru2_perpl_coinbase_global_post_only_2026-12-04_150000_151459"
-        )
         with TemporaryDirectory() as root:
             root_path = Path(root)
+            fixture = root_path / "kuru2_crystal_coinbase_global"
+            fixture.mkdir()
+            (fixture / "strategy.json").write_text(
+                json.dumps(
+                    {
+                        "actors": [
+                            {
+                                "id": "Quoter:kuru2",
+                                "type": "Quoter",
+                                "valuation": "Midpoint:28a51140ae0ab274",
+                                "instrument": "KURU2.MONUSDC",
+                                "post_only": True,
+                            },
+                            {
+                                "id": "Quoter:crystal",
+                                "type": "Quoter",
+                                "valuation": "Midpoint:28a51140ae0ab274",
+                                "instrument": "CRYSTAL.MONUSDC",
+                                "post_only": True,
+                            },
+                        ],
+                        "signals": [
+                            {
+                                "id": "Midpoint:28a51140ae0ab274",
+                                "type": "Midpoint",
+                                "instrument": "COINBASE.MONUSD",
+                            }
+                        ],
+                        "feeds": [
+                            {"instrument": "KURU2.MONUSDC"},
+                            {"instrument": "CRYSTAL.MONUSDC"},
+                            {"instrument": "COINBASE.MONUSD"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (fixture / "simulation.json").write_text(
+                json.dumps(
+                    {
+                        "strategy_path": "strategy.json",
+                        "market_data_root": str(self.FIXTURES / "market_data"),
+                        "instruments": ["KURU2.MONUSDC", "CRYSTAL.MONUSDC", "COINBASE.MONUSD"],
+                        "start_ns": 1_796_396_400_000_000_000,
+                        "end_ns": 1_796_396_460_000_000_000,
+                        "default_tick_size": 0.000001,
+                        "simulators": [
+                            {"instrument": "KURU2.MONUSDC"},
+                            {"instrument": "CRYSTAL.MONUSDC"},
+                        ],
+                        "output": {
+                            "actions_csv": "actions.csv",
+                            "responses_csv": "responses.csv",
+                            "fills_csv": "fills.csv",
+                            "states_csv": "states.csv",
+                            "result_json": "result.json",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (fixture / "actions.csv").write_text(
+                "timestamp,actor_id,internal_order_id,instrument,action_type,side,price,quantity\n"
+                "1796396401000000000,Quoter:kuru2,1,KURU2.MONUSDC,submit,buy,0.01,100\n"
+                "1796396402000000000,Quoter:crystal,2,CRYSTAL.MONUSDC,submit,sell,0.02,100\n",
+                encoding="utf-8",
+            )
+            (fixture / "responses.csv").write_text(
+                "timestamp,internal_order_id,instrument,response_type,side,price,quantity\n",
+                encoding="utf-8",
+            )
+            (fixture / "fills.csv").write_text(
+                "timestamp,actor_id,internal_order_id,instrument,side,price,quantity\n"
+                "1796396403000000000,Quoter:kuru2,1,KURU2.MONUSDC,buy,0.01,50\n"
+                "1796396404000000000,Quoter:crystal,2,CRYSTAL.MONUSDC,sell,0.02,50\n",
+                encoding="utf-8",
+            )
+            (fixture / "states.csv").write_text(
+                "timestamp,instrument,position\n",
+                encoding="utf-8",
+            )
+            (fixture / "result.json").write_text("{}", encoding="utf-8")
+
             fake_signal_sampling = root_path / "fake_signal_sampling.py"
             fake_signal_sampling.write_text(_FAKE_SIGNAL_SAMPLING, encoding="utf-8")
             fake_signal_sampling.chmod(0o755)
@@ -1669,17 +1783,17 @@ class SignalViewerTests(unittest.TestCase):
                 trace = json.loads(server.trace_path.read_text())
                 self.assertEqual(
                     trace["viewer_instruments"],
-                    ["KURU2.MONUSDC", "PERPL.MONAUSDP", "COINBASE.MONUSD"],
+                    ["KURU2.MONUSDC", "CRYSTAL.MONUSDC", "COINBASE.MONUSD"],
                 )
                 self.assertEqual(
                     trace["traded_instruments"],
-                    ["KURU2.MONUSDC", "PERPL.MONAUSDP"],
+                    ["KURU2.MONUSDC", "CRYSTAL.MONUSDC"],
                 )
                 self.assertEqual(
                     trace["book_depths"],
                     {
                         "KURU2.MONUSDC": 20,
-                        "PERPL.MONAUSDP": 20,
+                        "CRYSTAL.MONUSDC": 20,
                         "COINBASE.MONUSD": 8,
                     },
                 )
@@ -1687,10 +1801,10 @@ class SignalViewerTests(unittest.TestCase):
                     book["instrument"]: book for book in trace["frames"][0]["books"]
                 }
                 self.assertEqual(len(first_books["KURU2.MONUSDC"]["bids"]), 20)
-                self.assertEqual(len(first_books["PERPL.MONAUSDP"]["bids"]), 20)
+                self.assertEqual(len(first_books["CRYSTAL.MONUSDC"]["bids"]), 20)
                 self.assertEqual(len(first_books["COINBASE.MONUSD"]["bids"]), 8)
                 self.assertTrue(
-                    {"KURU2.MONUSDC", "PERPL.MONAUSDP"}.issubset(
+                    {"KURU2.MONUSDC", "CRYSTAL.MONUSDC"}.issubset(
                         {
                             action["instrument"]
                             for action in trace["simulation_actions"]
@@ -1699,7 +1813,7 @@ class SignalViewerTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     {fill["instrument"] for fill in trace["simulation_fills"]},
-                    {"KURU2.MONUSDC", "PERPL.MONAUSDP"},
+                    {"KURU2.MONUSDC", "CRYSTAL.MONUSDC"},
                 )
             finally:
                 server.shutdown()

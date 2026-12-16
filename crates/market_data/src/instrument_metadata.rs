@@ -35,8 +35,7 @@ struct MetadataFile {
 /// only US equity datasets, which size in shares. QFEX perpetuals state sizes
 /// directly in the base underlying unit. KURU1, KURU2, and Crystal decode a
 /// size by the base token's own precision (`size_precision`, a divisor of
-/// `10^base_decimals`), and Perpl by the perpetual's lot decimals, which count
-/// the asset.
+/// `10^base_decimals`).
 const BASE_UNIT_VENUES: &[&str] = &[
     monte_venues::aftermath_perps::definition::VENUE,
     monte_venues::atlas::VENUE,
@@ -55,8 +54,8 @@ const BASE_UNIT_VENUES: &[&str] = &[
     monte_venues::kuru::definition::CURRENT_VENUE,
     monte_venues::kuru2::definition::VENUE,
     monte_venues::crystal::definition::VENUE,
-    monte_venues::perpl::definition::VENUE,
     monte_venues::polymarket::VENUE,
+    monte_venues::pendle::definition::VENUE,
     monte_venues::univ3::definition::VENUE,
     monte_venues::univ4::definition::VENUE,
     monte_venues::slipstream::definition::VENUE,
@@ -100,6 +99,18 @@ pub enum QuantityUnits {
     Contracts,
 }
 
+/// Whether `venue` is an explicit external venue prefix (`EXT`, `EXTERNAL`, or
+/// `EXT_<NAME>`). External feeds archived through `envelope_archiver` and
+/// replayed via `GenericHistoricalSource` always state quantities in base
+/// units, while arbitrary unknown venue names remain rejected to catch typos.
+pub fn is_external_venue(venue: &str) -> bool {
+    venue == "EXT"
+        || venue == "EXTERNAL"
+        || venue
+            .strip_prefix("EXT_")
+            .is_some_and(|rest| !rest.is_empty())
+}
+
 /// How `instrument`'s venue states its quantities, or an error for a venue in
 /// neither [`BASE_UNIT_VENUES`] nor [`CONTRACT_SIZED_VENUES`].
 pub fn quantity_units(instrument: &str) -> Result<QuantityUnits> {
@@ -108,7 +119,10 @@ pub fn quantity_units(instrument: &str) -> Result<QuantityUnits> {
     let (venue, symbol) = instrument
         .split_once('.')
         .with_context(|| format!("invalid instrument ID {instrument}"))?;
-    if BASE_UNIT_VENUES.contains(&venue) || monte_venues::databento::is_venue(venue) {
+    if BASE_UNIT_VENUES.contains(&venue)
+        || monte_venues::databento::is_venue(venue)
+        || is_external_venue(venue)
+    {
         return Ok(QuantityUnits::Base);
     }
     let (_, sizes_in_contracts) = CONTRACT_SIZED_VENUES

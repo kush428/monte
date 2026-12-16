@@ -13,15 +13,15 @@
 //! before `on_after_packet`.
 
 use monte_config::{SignalConfig, ValidationRegistry};
-use monte_core::{InstrumentId, SignalId};
+use monte_core::{Candle, InstrumentId, SignalId};
 use monte_feed::{
-    Feed, FeedBookUpdate, FeedMultiLevelBookUpdate, FeedSubscriptions, FeedTradeUpdate,
-    MarketDataUpdate,
+    Feed, FeedBookUpdate, FeedMultiLevelBookUpdate, FeedScalarUpdate, FeedSubscriptions,
+    FeedTradeUpdate, MarketDataUpdate,
 };
 use pending::PendingSignals;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 mod book_pricing;
+mod candles;
 mod context;
 mod own_orders;
 mod pending;
@@ -49,16 +50,16 @@ pub use profile::{
 pub use signals::time_clock_interval_ns;
 use signals::{
     build_accumulator_signal, build_aggregate_signal, build_aggressor_trade_impulse_signal,
-    build_blockchain_attr_signal,
-    build_bollinger_band_signal, build_book_field_signal, build_cond_signal, build_constant_signal,
-    build_ema_signal, build_expression_signal, build_hold_signal, build_invalid_signal,
-    build_linear_combination_signal, build_market_data_counter_signal, build_microprice_signal,
-    build_midpoint_signal, build_now_signal, build_passive_ofi_impulse_signal,
-    build_previous_packet_signal,
+    build_blockchain_attr_signal, build_bollinger_band_signal, build_book_field_signal,
+    build_candle_field_signal, build_cond_signal, build_constant_signal, build_ema_signal,
+    build_expression_signal, build_external_scalar_signal, build_hold_signal,
+    build_implied_apy_signal, build_invalid_signal, build_linear_combination_signal,
+    build_market_data_counter_signal, build_microprice_signal, build_midpoint_signal,
+    build_now_signal, build_passive_ofi_impulse_signal, build_previous_packet_signal,
     build_price_for_notional_signal, build_price_for_resting_quantity_signal,
-    build_price_for_size_signal, build_time_clock_signal, build_trade_attr_impulse_signal,
-    build_trade_packet_accumulator_impulse_signal, build_tree_ensemble_signal,
-    build_volume_clocked_ema_signal, build_weighted_ema_signal,
+    build_price_for_size_signal, build_time_clock_signal, build_time_to_expiry_signal,
+    build_trade_attr_impulse_signal, build_trade_packet_accumulator_impulse_signal,
+    build_tree_ensemble_signal, build_volume_clocked_ema_signal, build_weighted_ema_signal,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,8 +82,9 @@ impl MarketDataUpdateFilter {
     pub const PUBLIC_TRADE: Self = Self(1 << 4);
     pub const ACCOUNT_TRADE: Self = Self(1 << 5);
     pub const ORDER_LIFECYCLE: Self = Self(1 << 6);
+    pub const SCALAR: Self = Self(1 << 7);
     pub const TRADES: Self = Self(Self::PUBLIC_TRADE.0 | Self::TRADE_ORDER.0);
-    pub const ALL: Self = Self(0x7f);
+    pub const ALL: Self = Self(0xff);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -102,6 +104,7 @@ impl MarketDataUpdateFilter {
             P::PublicTrade(_) => 4,
             P::AccountTrade(_) => 5,
             P::OrderLifecycle(_) => 6,
+            P::Scalar(_) => 7,
         }
     }
 
@@ -120,6 +123,14 @@ pub trait Signal {
 
     fn trade_update_subscriptions(&self) -> &[InstrumentId] {
         &[]
+    }
+
+    fn scalar_update_subscriptions(&self) -> &[InstrumentId] {
+        &[]
+    }
+
+    fn candle_instrument(&self) -> Option<&InstrumentId> {
+        None
     }
 
     /// Instruments whose raw, venue-specific [`MarketDataUpdate`]s this signal
@@ -193,6 +204,18 @@ pub trait Signal {
     }
 
     fn on_trade_update(&mut self, _ctx: &SignalContext, _event: &FeedTradeUpdate) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_scalar_update(
+        &mut self,
+        _ctx: &SignalContext,
+        _event: &FeedScalarUpdate,
+    ) -> SignalUpdate {
+        SignalUpdate::none()
+    }
+
+    fn on_candle(&mut self, _ctx: &SignalContext, _candle: &Candle) -> SignalUpdate {
         SignalUpdate::none()
     }
 
@@ -287,8 +310,10 @@ impl SignalRegistry {
         registry.register("Hold", build_hold_signal);
         registry.register("PreviousPacket", build_previous_packet_signal);
         registry.register("BookField", build_book_field_signal);
+        registry.register("CandleField", build_candle_field_signal);
         registry.register("PassiveOFIImpulse", build_passive_ofi_impulse_signal);
         registry.register("BlockchainAttr", build_blockchain_attr_signal);
+        registry.register("ExternalScalar", build_external_scalar_signal);
         registry.register("TradeAttrImpulse", build_trade_attr_impulse_signal);
         registry.register(
             "TradePacketAccumulatorImpulse",
@@ -300,6 +325,8 @@ impl SignalRegistry {
         );
         registry.register("MarketDataCounter", build_market_data_counter_signal);
         registry.register("Now", build_now_signal);
+        registry.register("TimeToExpiry", build_time_to_expiry_signal);
+        registry.register("ImpliedApy", build_implied_apy_signal);
         registry.register("TreeEnsemble", build_tree_ensemble_signal);
         registry
     }
@@ -334,12 +361,12 @@ pub struct SignalNotification {
 }
 
 /// Per-instrument direct [`MarketDataUpdate`] subscribers partitioned by
-/// [`monte_feed::MarketDataUpdatePayload`] kind index (`0..7`), storing
+/// [`monte_feed::MarketDataUpdatePayload`] kind index (`0..8`), storing
 /// pre-resolved topological signal indices.
 #[derive(Clone, Debug, Default)]
 struct MarketDataInstrumentSubscribers {
     mask: u8,
-    by_kind: [Arc<[usize]>; 7],
+    by_kind: [Arc<[usize]>; 8],
 }
 
 static NEXT_GRAPH_ID: AtomicU64 = AtomicU64::new(1);
@@ -362,6 +389,7 @@ pub struct SignalGraph {
     before_end_of_packet_subscribers: Vec<usize>,
     time_clock_subscribers: Vec<usize>,
     now_subscribers: Vec<usize>,
+    candle_subscribers: Vec<usize>,
     own_resting_order_subscribers: Vec<usize>,
     feed_subscriptions: BTreeMap<InstrumentId, FeedSubscriptions>,
     /// Union of [`MarketDataUpdateFilter`] bits across all subscribers in the
@@ -444,6 +472,11 @@ impl SignalGraph {
         for signal in &mut signals {
             signal.resolve_dependencies(&context);
         }
+        let candle_subscribers = signals
+            .iter()
+            .enumerate()
+            .filter_map(|(index, signal)| signal.candle_instrument().map(|_| index))
+            .collect();
         let mut runtime = Self {
             id: graph_id,
             signals,
@@ -457,6 +490,7 @@ impl SignalGraph {
             before_end_of_packet_subscribers,
             time_clock_subscribers,
             now_subscribers,
+            candle_subscribers,
             own_resting_order_subscribers,
             feed_subscriptions,
             market_data_update_mask,
@@ -519,6 +553,47 @@ impl SignalGraph {
             .get(instrument)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// All instruments subscribed to book, trade, or raw market data updates by at least one
+    /// signal in the graph, in sorted instrument ID order.
+    pub fn subscribed_instruments(&self) -> Vec<InstrumentId> {
+        self.feed_subscriptions.keys()
+            .chain(self.market_data_update_subscribers.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Instruments that `id` or any of its transitive signal dependencies
+    /// subscribe to for feed updates.
+    pub fn required_instruments_for(&self, id: &SignalId) -> BTreeSet<InstrumentId> {
+        let mut instruments = BTreeSet::new();
+        let Some(root_index) = self.signal_indices.get(id).copied() else {
+            return instruments;
+        };
+        let mut visited = vec![false; self.signals.len()];
+        let mut stack = vec![root_index];
+        visited[root_index] = true;
+        while let Some(index) = stack.pop() {
+            let signal_id = &self.order[index];
+            instruments.extend(self.signals[index].market_data_update_subscriptions().iter().cloned());
+            for (instrument, subs) in &self.feed_subscriptions {
+                if subs.contains_subscriber(signal_id) {
+                    instruments.insert(instrument.clone());
+                }
+            }
+            for dependency in self.signals[index].dependencies() {
+                if let Some(&dep_index) = self.signal_indices.get(dependency)
+                    && !visited[dep_index]
+                {
+                    visited[dep_index] = true;
+                    stack.push(dep_index);
+                }
+            }
+        }
+        instruments
     }
 
     pub fn apply_feed_subscriptions(&self, feed: &mut Feed) {
@@ -686,6 +761,24 @@ impl SignalGraph {
         notifications
     }
 
+    pub fn on_scalar_update(&mut self, event: &FeedScalarUpdate) -> Vec<SignalNotification> {
+        #[cfg(feature = "profiling")]
+        let start = self.profile.enabled().then(Instant::now);
+        let subscribers = event.feed.subscriptions().scalar_update_subscribers();
+        let mut notifications = Vec::new();
+        self.process_event_for_into(
+            subscribers,
+            SignalEventKind::Scalar,
+            &mut notifications,
+            |signal, ctx| signal.on_scalar_update(ctx, event),
+        );
+        #[cfg(feature = "profiling")]
+        if let Some(start) = start {
+            self.profile.record_scalar_update(start.elapsed());
+        }
+        notifications
+    }
+
     pub fn on_market_data_update_into(
         &mut self,
         event: &MarketDataUpdate,
@@ -763,6 +856,10 @@ impl SignalGraph {
         if self.always_after_packet_subscribers.is_empty() && self.dirty_after_packet.is_empty() {
             return;
         }
+        self.finish_packet(false, notifications);
+    }
+
+    fn finish_packet(&mut self, reset_clocks: bool, notifications: &mut Vec<SignalNotification>) {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
         let (mut value_pending, mut validity_pending) = self.take_pending();
@@ -817,6 +914,21 @@ impl SignalGraph {
             }
         }
         self.dirty_after_packet = dirty_after_packet;
+
+        if reset_clocks {
+            for subscriber in 0..self.time_clock_subscribers.len() {
+                let index = self.time_clock_subscribers[subscriber];
+                let update = self.signals[index].on_time_clock_cleanup(&self.context);
+                self.refresh_context_snapshot_for_update(index, update, None, None);
+                Self::record_update(notifications, &self.order[index], update);
+                self.schedule_dependents_for_update(
+                    index,
+                    update,
+                    &mut value_pending,
+                    &mut validity_pending,
+                );
+            }
+        }
 
         if !value_pending.is_empty() || !validity_pending.is_empty() {
             self.process_after_packet_signal_changes(
@@ -1598,6 +1710,12 @@ impl SignalGraph {
                     .or_insert_with(FeedSubscriptions::new)
                     .subscribe_trade_updates_with_index(graph_id, id.clone(), index);
             }
+            for instrument in signal.scalar_update_subscriptions() {
+                subscriptions
+                    .entry(instrument.clone())
+                    .or_insert_with(FeedSubscriptions::new)
+                    .subscribe_scalar_updates(id.clone());
+            }
         }
         subscriptions
     }
@@ -1607,7 +1725,7 @@ impl SignalGraph {
         order: &[SignalId],
     ) -> (u8, FxHashMap<InstrumentId, MarketDataInstrumentSubscribers>) {
         let mut global_mask = 0u8;
-        let mut grouped: FxHashMap<InstrumentId, (u8, [Vec<usize>; 7])> = FxHashMap::default();
+        let mut grouped: FxHashMap<InstrumentId, (u8, [Vec<usize>; 8])> = FxHashMap::default();
         for (index, id) in order.iter().enumerate() {
             let signal = signals.get(id).expect("topological id exists");
             let subs = signal.market_data_update_subscriptions();

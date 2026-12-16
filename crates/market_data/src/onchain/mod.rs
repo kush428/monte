@@ -9,6 +9,7 @@
 //! [`speculative`] publishes a second live stream channel from proposed
 //! blocks, with the same venue, to a book of its own.
 pub(crate) mod engine;
+pub(crate) mod event_stream;
 pub(crate) mod files;
 pub(crate) mod live;
 pub(crate) mod proposed_logs;
@@ -26,7 +27,6 @@ use anyhow::Result;
 use apache_avro::{Schema, types::Value as AvroValue};
 use serde_json::Value as JsonValue;
 use std::path::Path;
-use window_writer::Persisted;
 
 /// The incremental row field holding when the recorder received the row's
 /// block. Every on-chain venue's incremental schema ends with it.
@@ -283,6 +283,17 @@ pub(crate) trait OnchainVenue {
         timestamp_ns: i64,
     ) -> Result<Option<AvroValue>>;
 
+    /// Advance time-dependent books before the first block of a snapshot interval.
+    /// Existing subscribers skip recorder snapshots, so publish these changes separately.
+    fn live_boundary(
+        &self,
+        _state: &mut Self::State,
+        _timestamp_ns: i64,
+        _first_block: u64,
+    ) -> Vec<(usize, MarketDataUpdate)> {
+        Vec::new()
+    }
+
     /// Live-feed snapshot of `market`'s book, if the venue publishes one.
     fn live_snapshot(
         &self,
@@ -290,16 +301,6 @@ pub(crate) trait OnchainVenue {
         market: usize,
         timestamp_ns: i64,
     ) -> Option<MarketDataUpdate>;
-
-    /// Whatever a venue cannot rebuild from its archive, taken as of a
-    /// window's end and written after that window's files. Taking it is on
-    /// the recording task, so it should only copy what it needs; the
-    /// returned write may run on the window writer's thread. Most venues
-    /// need nothing: their book comes from the archive, and a row records
-    /// everything a consumer reads.
-    fn persisted(&self, _root: &Path, _state: &Self::State) -> Option<Persisted> {
-        None
-    }
 
     /// Compare the book with the chain after block `at` and repair drift.
     /// Called once per window, but not while any market is held (see
@@ -312,15 +313,6 @@ pub(crate) trait OnchainVenue {
     /// points.
     async fn verify(&self, _state: &mut Self::State, _at: &BlockRef) -> Result<VerifyOutcome> {
         Ok(VerifyOutcome::default())
-    }
-
-    /// The next block after `after` this venue must act on even when it has
-    /// no logs there, for example an order expiry that records its own row.
-    /// The engine applies that block with an empty log slice, and asks again
-    /// after each block, so applying one may schedule another. `None`, the
-    /// default, means a venue only ever acts on blocks that carry its logs.
-    fn next_scheduled_block(&self, _state: &Self::State, _after: u64) -> Option<u64> {
-        None
     }
 
     /// Pick up a market-list change, for example from a config watcher, and

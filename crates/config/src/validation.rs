@@ -1,7 +1,8 @@
 use crate::{
-    ActorConfig, ActorFields, FeedConfig, FeedSettings, GlobalPositionProjectorConfig,
-    LookaheadConfig, PnlMarkSignalConfig, PnlMonitorParams, PostTradeConfig, PriceChangeMode,
-    QuoterConfig, SamplerConfig, SignalConfig, StrategyConfig, VenueConfig,
+    ActorConfig, ActorFields, ArchiveSource, FeedConfig, FeedSettings,
+    GlobalPositionProjectorConfig, LookaheadConfig, PnlMarkSignalConfig, PnlMonitorParams,
+    PostTradeConfig, PriceChangeMode, QuoterConfig, SamplerConfig, SignalConfig, StrategyConfig,
+    VenueConfig,
 };
 use monte_core::venue_capabilities::{ModifySupport, venue_capabilities};
 use monte_core::{InstrumentId, SignalId, StrategyId};
@@ -55,6 +56,12 @@ impl ValidationRegistry {
         Self::new(signal_types, Self::DEFAULT_SAMPLER_TYPES.iter().copied())
     }
 
+    pub fn validate_candle_signals(&self, signals: &[SignalConfig]) -> Result<(), ConfigError> {
+        let mut errors = Vec::new();
+        validate_signal_graph(signals, self, &mut errors);
+        finish_validation(errors)
+    }
+
     pub fn register_signal_type(&mut self, signal_type: impl Into<String>) {
         self.signal_types.insert(signal_type.into());
     }
@@ -99,13 +106,17 @@ impl Default for ValidationRegistry {
             "Hold",
             "PreviousPacket",
             "BookField",
+            "CandleField",
             "PassiveOFIImpulse",
             "BlockchainAttr",
+            "ExternalScalar",
             "TradeAttrImpulse",
             "TradePacketAccumulatorImpulse",
             "AggressorTradeImpulse",
             "MarketDataCounter",
             "Now",
+            "TimeToExpiry",
+            "ImpliedApy",
             "TreeEnsemble",
         ])
     }
@@ -176,7 +187,24 @@ pub(crate) struct SignalGraph {
     pub(crate) dependencies: BTreeMap<SignalId, BTreeSet<SignalId>>,
 }
 
+/// Strategy and signal sampling configs consume tick feeds.
 pub(crate) fn validate_signals(
+    signals: &[SignalConfig],
+    registry: &ValidationRegistry,
+    errors: &mut Vec<ValidationError>,
+) -> SignalGraph {
+    for (index, signal) in signals.iter().enumerate() {
+        if signal.signal_type.as_deref() == Some("CandleField") {
+            errors.push(ValidationError::new(
+                format!("signals[{index}].type"),
+                "CandleField requires historical candle replay",
+            ));
+        }
+    }
+    validate_signal_graph(signals, registry, errors)
+}
+
+fn validate_signal_graph(
     signals: &[SignalConfig],
     registry: &ValidationRegistry,
     errors: &mut Vec<ValidationError>,
@@ -470,7 +498,7 @@ pub(crate) fn validate_actors(
 ///   each requote then stacks another order. KURU2 sends a post-only Quoter's
 ///   modify as one in-place `replaceBySlotPacked` op, so it takes a post-only
 ///   `modify` Quoter only.
-/// - Crystal and Perpl refuse resting orders that could take liquidity, so a
+/// - Crystal, Univ3, and Univ4 refuse resting orders that could take liquidity, so a
 ///   Quoter left at the default `post_only: false` would have every order
 ///   rejected.
 fn validate_quoter_venue_rules(
@@ -898,6 +926,26 @@ pub(crate) fn validate_feed_settings(
                 "must be a non-negative number of basis points, or 0 to keep every level",
             ));
         }
+        if let Some(channel) = &settings.archive_channel {
+            let valid = !channel.is_empty()
+                && !channel.starts_with('_')
+                && !channel.ends_with('_')
+                && channel.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                });
+            if !valid {
+                errors.push(ValidationError::new(
+                    format!("{owner}.archive_channel"),
+                    "must be a non-empty lowercase ASCII token ([a-z0-9_-]) without leading or trailing underscores",
+                ));
+            }
+            if settings.archive_source == Some(ArchiveSource::Native) {
+                errors.push(ValidationError::new(
+                    format!("{owner}.archive_channel"),
+                    "cannot be set when archive_source is \"native\"",
+                ));
+            }
+        }
     }
 }
 
@@ -906,7 +954,7 @@ pub(crate) fn validate_feed_settings(
 /// The longest `max_feed_silence_seconds` a feed may set: a day. A limit is a
 /// wall-clock deadline the live loop wakes for, so it must stay far from
 /// overflowing nanoseconds.
-const MAX_FEED_SILENCE_SECONDS: f64 = 86_400.0;
+pub(crate) const MAX_FEED_SILENCE_SECONDS: f64 = 86_400.0;
 
 pub(crate) fn validate_max_feed_silence(
     max_feed_silence_seconds: &BTreeMap<InstrumentId, f64>,
@@ -1018,7 +1066,7 @@ fn validate_private_key_env(venue: &VenueConfig, errors: &mut Vec<ValidationErro
 
 /// Venues signing with one key must not collide on its nonces (see
 /// [`crate::KeyUse::can_share`]): a KURU2 venue through Relay can share a key
-/// with a Perpl or Crystal venue, but two venues that each send their own
+/// with a Crystal venue, but two venues that each send their own
 /// transactions cannot. A venue that sets no `private_key_env` signs with
 /// `STRATEGY_PRIVATE_KEY`. Two names holding the same key are refused at
 /// startup, when the keys are read.
@@ -1053,7 +1101,7 @@ fn validate_separate_signing_keys(
             format!("{}.private_key_env", paths[paths.len() - 1]),
             format!(
                 "{} all sign with {name}, and their nonces would collide; give each venue \
-                 that sends its own transactions (Perpl, Crystal, Kuru2 direct, Univ3, Univ4) or trades \
+                 that sends its own transactions (Crystal, Kuru2 direct, Univ3, Univ4) or trades \
                  HelloTrade, Hyperliquid, Kraken, Lighter, Atlas, Extended, Coinbase, Travix, or Polymarket its own key. A Kuru2 venue through Relay may share \
                  one",
                 paths.join(", ")
@@ -1219,7 +1267,6 @@ pub(crate) fn validate_venue(venue: &VenueConfig, errors: &mut Vec<ValidationErr
         VenueConfig::Coinbase(config) => {
             crate::venues::coinbase::validate_coinbase_venue(config, errors)
         }
-        VenueConfig::Perpl(config) => crate::venues::perpl::validate_perpl_venue(config, errors),
         VenueConfig::Binance(config) => {
             crate::venues::binance::validate_binance_venue(config, errors)
         }

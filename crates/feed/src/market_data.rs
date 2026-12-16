@@ -6,7 +6,7 @@ pub use crate::source_exchange::SourceExchange;
 use monte_core::{InstrumentId, Side, Timestamp};
 use crate::{
     BookCurves, BookUpdate, CrossingEvidence, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate,
-    TradeUpdate,
+    ScalarUpdate, TradeUpdate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,7 @@ pub enum GenericSourceEventType {
     OrderAdded,
     OrderChanged,
     OrderCanceled,
+    Scalar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,25 +94,6 @@ pub enum Kuru2SourceEventType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PerplSourceEventType {
-    OrderBookSnapshot,
-    OrderPlaced,
-    OrderChanged,
-    OrderCancelled,
-    OrderCancelledByAuthority,
-    ClearingOrder,
-    /// Depth removed because the order reached its expiry block, not because of
-    /// an explicit cancellation.
-    OrderExpired,
-    MakerOrderFilled,
-    TakerOrderFilled,
-    OrderRequest,
-    OrderPostFailed,
-    UnableToCancelOrder,
-    MakerOrderSettlementFailed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CrystalSourceEventType {
     OrderBookSnapshot,
     /// A resting limit order was placed (`OrdersUpdated` add entry).
@@ -131,7 +113,6 @@ pub enum SourceEventType {
     AftermathPerps(AftermathPerpsSourceEventType),
     Kuru(KuruSourceEventType),
     Kuru2(Kuru2SourceEventType),
-    Perpl(PerplSourceEventType),
     Crystal(CrystalSourceEventType),
 }
 
@@ -187,6 +168,7 @@ pub enum MarketDataUpdatePayload {
     PublicTrade(PublicTradeUpdate),
     AccountTrade(AccountTradeUpdate),
     OrderLifecycle(OrderLifecycleUpdate),
+    Scalar(ScalarUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,7 +212,6 @@ pub enum TradeOrderUpdate {
     AftermathPerps(AftermathPerpsTradeOrderUpdate),
     Kuru(KuruTradeOrderUpdate),
     Kuru2(Kuru2TradeOrderUpdate),
-    Perpl(PerplMakerOrderFilledUpdate),
     Crystal(CrystalTradeOrderUpdate),
 }
 
@@ -460,22 +441,6 @@ pub struct Kuru2TradeOrderUpdate {
     pub maker_fee_quote: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PerplMakerOrderFilledUpdate {
-    pub order_book_update: OrderBookUpdate,
-    pub trade_update: TradeUpdate,
-    pub order_id: u64,
-    pub account_id: u64,
-    pub maker_side: Side,
-    pub taker_side: Side,
-    pub price_raw: String,
-    pub price: f64,
-    pub filled_lot_raw: String,
-    pub filled_lot: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remaining_lot: Option<f64>,
-}
-
 /// A resting Crystal maker order consumed by a taker (a `Fill` chain event).
 ///
 /// Carries both the book reduction of the maker order and the public trade
@@ -605,6 +570,15 @@ impl MarketDataUpdate {
         Self::new(header, MarketDataUpdatePayload::PublicTrade(update))
     }
 
+    pub fn scalar_update(update: ScalarUpdate) -> Self {
+        let header = MarketUpdateHeader::new(
+            update.timestamp,
+            update.instrument.clone(),
+            SourceEventType::Generic(GenericSourceEventType::Scalar),
+        );
+        Self::new(header, MarketDataUpdatePayload::Scalar(update))
+    }
+
     pub fn order_added(instrument: impl Into<InstrumentId>, update: OrderBookUpdate) -> Self {
         let instrument = instrument.into();
         let header = MarketUpdateHeader::new(
@@ -660,18 +634,6 @@ impl MarketDataUpdate {
         )
     }
 
-    pub fn perpl_order_book_snapshot(snapshot: BookSnapshot) -> Self {
-        let header = MarketUpdateHeader::new(
-            snapshot.timestamp,
-            snapshot.instrument.clone(),
-            SourceEventType::Perpl(PerplSourceEventType::OrderBookSnapshot),
-        );
-        Self::new(
-            header,
-            MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(snapshot)),
-        )
-    }
-
     pub fn kuru_add_order(
         instrument: impl Into<InstrumentId>,
         source_event_type: KuruSourceEventType,
@@ -719,50 +681,6 @@ impl MarketDataUpdate {
             header,
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru(update)),
         )
-    }
-
-    pub fn perpl_maker_order_filled(
-        instrument: impl Into<InstrumentId>,
-        update: PerplMakerOrderFilledUpdate,
-    ) -> Self {
-        let instrument = instrument.into();
-        let header = MarketUpdateHeader::new(
-            update.order_book_update.book_update.timestamp,
-            instrument,
-            SourceEventType::Perpl(PerplSourceEventType::MakerOrderFilled),
-        );
-        Self::new(
-            header,
-            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)),
-        )
-    }
-
-    pub fn perpl_order_update(
-        instrument: impl Into<InstrumentId>,
-        source_event_type: PerplSourceEventType,
-        update: OrderBookUpdate,
-    ) -> Self {
-        let instrument = instrument.into();
-        let header = MarketUpdateHeader::new(
-            update.book_update.timestamp,
-            instrument,
-            SourceEventType::Perpl(source_event_type),
-        );
-        let payload = match source_event_type {
-            PerplSourceEventType::OrderPlaced => {
-                MarketDataUpdatePayload::Order(OrderUpdate::Add(AddOrderUpdate::BookUpdate(update)))
-            }
-            PerplSourceEventType::OrderCancelled
-            | PerplSourceEventType::OrderCancelledByAuthority
-            | PerplSourceEventType::ClearingOrder
-            | PerplSourceEventType::OrderExpired => MarketDataUpdatePayload::Order(
-                OrderUpdate::Cancel(CancelOrderUpdate::BookUpdate(update)),
-            ),
-            _ => MarketDataUpdatePayload::Order(OrderUpdate::Change(
-                ChangeOrderUpdate::BookUpdate(update),
-            )),
-        };
-        Self::new(header, payload)
     }
 
     pub fn kuru2_order_book_snapshot(snapshot: BookSnapshot) -> Self {
@@ -931,10 +849,6 @@ impl MarketDataUpdate {
                 order(&mut update.order_book_update);
                 update.trade_update.timestamp = timestamp_ns;
             }
-            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
-                order(&mut update.order_book_update);
-                update.trade_update.timestamp = timestamp_ns;
-            }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Crystal(update)) => {
                 order(&mut update.order_book_update);
                 update.trade_update.timestamp = timestamp_ns;
@@ -943,6 +857,9 @@ impl MarketDataUpdate {
                 trade.trade_update_mut().timestamp = timestamp_ns;
             }
             MarketDataUpdatePayload::AccountTrade(AccountTradeUpdate::TradeUpdate(update)) => {
+                update.timestamp = timestamp_ns;
+            }
+            MarketDataUpdatePayload::Scalar(update) => {
                 update.timestamp = timestamp_ns;
             }
             MarketDataUpdatePayload::OrderLifecycle(update) => match *update {},
@@ -982,7 +899,6 @@ impl MarketDataUpdate {
                 | SourceEventType::AftermathPerps(AftermathPerpsSourceEventType::OrderBookSnapshot)
                 | SourceEventType::Kuru(KuruSourceEventType::OrderBookSnapshot)
                 | SourceEventType::Kuru2(Kuru2SourceEventType::OrderBookSnapshot)
-                | SourceEventType::Perpl(PerplSourceEventType::OrderBookSnapshot)
                 | SourceEventType::Crystal(CrystalSourceEventType::OrderBookSnapshot)
         )
     }
@@ -1015,9 +931,6 @@ impl MarketDataUpdate {
                 Some(&update.order_book_update.book_update)
             }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru2(update)) => {
-                Some(&update.order_book_update.book_update)
-            }
-            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
                 Some(&update.order_book_update.book_update)
             }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Crystal(update)) => {
@@ -1065,9 +978,6 @@ impl MarketDataUpdate {
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru2(update)) => {
                 Some(&update.order_book_update)
             }
-            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
-                Some(&update.order_book_update)
-            }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Crystal(update)) => {
                 Some(&update.order_book_update)
             }
@@ -1082,9 +992,8 @@ impl MarketDataUpdate {
     /// `Feed::remove_stale_orders`.
     ///
     /// A fill that carries its maker's book change traded at the maker's
-    /// resting price, which is what proves the book; its print can differ (a
-    /// Perpl fill can print below the bid it fills), and would then remove the
-    /// maker's own order. A bare trade has only its print.
+    /// resting price, which is what proves the book; its print can differ and
+    /// would then remove the maker's own order. A bare trade has only its print.
     pub fn crossing_evidence(&self) -> [Option<CrossingEvidence>; 2] {
         let order = self.as_order_book_update();
         let traded_at = match &self.payload {
@@ -1112,12 +1021,16 @@ impl MarketDataUpdate {
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Kuru2(update)) => {
                 Some(&update.trade_update)
             }
-            MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Perpl(update)) => {
-                Some(&update.trade_update)
-            }
             MarketDataUpdatePayload::TradeOrder(TradeOrderUpdate::Crystal(update)) => {
                 Some(&update.trade_update)
             }
+            _ => None,
+        }
+    }
+
+    pub fn as_scalar_update(&self) -> Option<&ScalarUpdate> {
+        match &self.payload {
+            MarketDataUpdatePayload::Scalar(update) => Some(update),
             _ => None,
         }
     }
@@ -1175,6 +1088,10 @@ impl MarketDataPacket {
         Self::single(MarketDataUpdate::trade_update(instrument, update))
     }
 
+    pub fn scalar_update(update: ScalarUpdate) -> Self {
+        Self::single(MarketDataUpdate::scalar_update(update))
+    }
+
     pub fn timestamp(&self) -> Timestamp {
         self.updates[0].timestamp()
     }
@@ -1228,7 +1145,6 @@ mod tests {
             "KURU2",
             "LIGHTER",
             "OKX",
-            "PERPL",
             "POLYMARKET",
             "CRYSTAL",
             "HELLOTRADE",
@@ -1364,7 +1280,7 @@ mod tests {
 
     #[test]
     fn an_onchain_venue_is_order_by_order() {
-        for instrument in ["KURU1.MONUSDC", "KURU2.WETHUSDC", "PERPL.MONAUSDP"] {
+        for instrument in ["KURU1.MONUSDC", "KURU2.WETHUSDC", "CRYSTAL.MONUSDC"] {
             let exchange = exchange(instrument);
             assert!(exchange.is_onchain(), "{instrument}");
             assert!(exchange.is_order_by_order(), "{instrument}");
@@ -1445,6 +1361,38 @@ mod tests {
         assert!(!pm.caps_book_depth());
         assert!(pm.feed_waits_for_a_snapshot());
         assert!(!pm.trades_lead_the_book());
+        assert!(!pm.trades_lead_the_book_by_sequence());
+    }
+
+    #[test]
+    fn pendle_is_onchain_uncapped_waits_for_snapshot_and_does_not_clean_book_on_trades() {
+        for instrument in [
+            "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+            "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+        ] {
+            let pendle = exchange(instrument);
+            assert_eq!(pendle, SourceExchange::Pendle);
+            assert!(pendle.is_onchain());
+            assert!(!pendle.is_order_by_order());
+            assert!(!pendle.caps_book_depth());
+            assert!(pendle.feed_waits_for_a_snapshot());
+            assert!(!pendle.trades_lead_the_book());
+            assert!(!pendle.trades_lead_the_book_by_sequence());
+        }
+    }
+
+    #[test]
+    fn atlas_uses_sequence_gated_trade_cleaning() {
+        for instrument in ["ATLAS.BTCUSDTP", "ATLAS.ZROUSDT"] {
+            let atlas = exchange(instrument);
+            assert_eq!(atlas, SourceExchange::Atlas);
+            assert!(!atlas.is_onchain());
+            assert!(!atlas.is_order_by_order());
+            assert!(atlas.caps_book_depth());
+            assert!(!atlas.feed_waits_for_a_snapshot());
+            assert!(!atlas.trades_lead_the_book());
+            assert!(atlas.trades_lead_the_book_by_sequence());
+        }
     }
 
     #[test]

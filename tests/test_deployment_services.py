@@ -57,7 +57,7 @@ class DeploymentServicesTests(unittest.TestCase):
                     "enabled": True,
                     "output_root": "/data/hourly-stats",
                     "on_calendar": "*-*-* 02:30:00 UTC",
-                    "instruments": ["KURU1.MONUSDC", "PERPL.MONAUSDP"],
+                    "instruments": ["KURU1.MONUSDC", "CRYSTAL.MONUSDC"],
                     "fetch": True,
                     "refresh_manifest": True,
                     "database_upload": True,
@@ -197,7 +197,7 @@ class DeploymentServicesTests(unittest.TestCase):
             self.assertIn("--fetch", stats_script)
             self.assertIn("--refresh-manifest", stats_script)
             self.assertIn("--instrument KURU1.MONUSDC", stats_script)
-            self.assertIn("--instrument PERPL.MONAUSDP", stats_script)
+            self.assertIn("--instrument CRYSTAL.MONUSDC", stats_script)
             self.assertIn("scripts/market_data/hourly_market_stats_db.py upsert", stats_script)
             self.assertIn("--database-url-env MARKET_STATS_DATABASE_URL", stats_script)
             self.assertIn("--table-name analytics.hourly_market_stats", stats_script)
@@ -360,7 +360,6 @@ class DeploymentServicesTests(unittest.TestCase):
     def test_config_rejects_recorder_binaries_by_their_old_names(self) -> None:
         for old, new in (
             ("coinbase_market_data_writer", "coinbase_recorder"),
-            ("perpl_backfill", "perpl_recorder"),
             ("kuru_historical_market_data_writer", "kuru_recorder"),
         ):
             with self.assertRaisesRegex(ValueError, f"{old} was renamed to {new}"):
@@ -674,7 +673,6 @@ class DeploymentServicesTests(unittest.TestCase):
             ("kuru_recorder", {"market_address": "0x065c"}, {"address": "0x065c"}),
             ("kuru2_recorder", {"market_address": "0xc9de"}, {"market_id": 1}),
             ("crystal_recorder", {"market_address": "0x39fa"}, {"market_address": ""}),
-            ("perpl_recorder", {"market_id": 10}, {"market_id": "10"}),
             ("univ3_recorder", {"chain_id": 143, "pool_address": "0x659b"}, {"pool_address": "0x659b"}),
             ("slipstream_recorder", {"chain_id": 99901, "pool_address": "0x5ecb73050f35d8bd67231512c3bef91ad0b3dcc7"}, {"pool_address": "0x5ecb73050f35d8bd67231512c3bef91ad0b3dcc7"}),
             ("univ4_recorder", UNIV4_MON_USDC, {**UNIV4_MON_USDC, "chain_id": "143"}),
@@ -957,6 +955,131 @@ class DeploymentServicesTests(unittest.TestCase):
                             {
                                 "name": "slipstream",
                                 "binary": "slipstream_recorder",
+                                "instruments": [invalid_entry],
+                            }
+                        ],
+                    }
+                )
+
+    def test_pendle_recorder_instruments_validation(self) -> None:
+        susde = {
+            "chain_id": 143,
+            "market_address": "0x9bf15c1824a4158d6f9c4ba8a19819e700f5e88b",
+        }
+        config = DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "recorders": [
+                    {
+                        "name": "pendle-monad",
+                        "binary": "pendle_recorder",
+                        "instruments": [
+                            {
+                                **susde,
+                                "kind": "both",
+                                "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+                                "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        self.assertEqual(len(config.recorders), 1)
+        # Separate pt and yt entries for the same market are allowed, but overlap is refused.
+        DeploymentConfig.from_dict(
+            {
+                "repo_path": "/srv/monte",
+                "colo": "fal",
+                "recorders": [
+                    {
+                        "name": "pendle-split",
+                        "binary": "pendle_recorder",
+                        "instruments": [
+                            {**susde, "kind": "pt", "expected_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                            {**susde, "kind": "yt", "expected_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C"},
+                        ],
+                    }
+                ],
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "listed twice"):
+            DeploymentConfig.from_dict(
+                {
+                    "repo_path": "/srv/monte",
+                    "colo": "fal",
+                    "recorders": [
+                        {
+                            "name": "pendle-dup",
+                            "binary": "pendle_recorder",
+                            "instruments": [susde, {**susde, "kind": "pt"}],
+                        }
+                    ],
+                }
+            )
+        for invalid_entry, expected_msg in (
+            *(
+                (
+                    {**susde, "expected_pt_instrument": f"PENDLE.143.PT_{symbol}"},
+                    r"expected_pt_instrument must match PENDLE\.143\.PT_",
+                )
+                for symbol in (
+                    "",
+                    "_28JAN2027_9BF15C",
+                    "SUSDE_28JAN27_9BF15C",
+                    "SUSDE_28XYZ2027_9BF15C",
+                    "SUSDE_２８JAN2027_9BF15C",
+                    "SUSDE_28JAN2027_ABCDEF",
+                )
+            ),
+            ({**susde, "chain_id": 1}, "chain_id must be one of 143"),
+            ({**susde, "kind": "lp"}, "kind must be one of"),
+            (
+                {**susde, "kind": "both", "expected_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                "expected_pt_instrument",
+            ),
+            (
+                {**susde, "kind": "yt", "expected_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                r"expected_instrument must match PENDLE\.143\.YT_",
+            ),
+            (
+                {**susde, "kind": "pt", "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C"},
+                r"kind='pt' cannot set expected_yt_instrument",
+            ),
+            (
+                {**susde, "kind": "yt", "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C"},
+                r"kind='yt' cannot set expected_pt_instrument",
+            ),
+            (
+                {
+                    **susde,
+                    "kind": "pt",
+                    "expected_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+                    "expected_pt_instrument": "PENDLE.143.PT_SUSDE_28JAN2027_9BF15C",
+                },
+                r"specify only one of expected_instrument or expected_pt_instrument",
+            ),
+            (
+                {
+                    **susde,
+                    "kind": "yt",
+                    "expected_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+                    "expected_yt_instrument": "PENDLE.143.YT_SUSDE_28JAN2027_9BF15C",
+                },
+                r"specify only one of expected_instrument or expected_yt_instrument",
+            ),
+            ({**susde, "market_address": "0x0000000000000000000000000000000000000000"}, "zero address"),
+        ):
+            with self.assertRaisesRegex(ValueError, expected_msg):
+                DeploymentConfig.from_dict(
+                    {
+                        "repo_path": "/srv/monte",
+                        "colo": "fal",
+                        "recorders": [
+                            {
+                                "name": "pendle-monad",
+                                "binary": "pendle_recorder",
                                 "instruments": [invalid_entry],
                             }
                         ],

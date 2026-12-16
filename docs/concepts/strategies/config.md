@@ -4,8 +4,10 @@
   immediately.
 - **Python derives `signals` and `feeds`:** build configs with `Strategy(...)`
   in Python rather than hand-editing the JSON graph.
-- **`feed_settings` caps level-book depth** (`max_book_depth_bps`) to trim
-  distant levels in memory without affecting order-by-order books.
+- **`feed_settings` sets per-instrument Engine feed policy**
+  (`max_book_depth_bps`, `seeding_mode`, `trades_lead_the_book`,
+  `caps_book_depth`) uniformly across `signal_sampling`, `strategy_simulation`,
+  and `monte_bot`.
 - **`trading_hours` gates quoting** in a named IANA time zone (e.g., US
   equities market hours) while keeping feeds and signals running.
 
@@ -33,7 +35,7 @@ The generated Strategy JSON fully specifies the Strategy. Top-level keys:
 | `feeds` | Generated feed subscriptions. |
 | `feed_settings` | Optional instrument-to-settings map; see [Feed settings](#feed-settings). |
 | `max_short_position` | Optional absolute maximum short exposure in base units, per instrument; see [Position Model](README.md#position-model). |
-| `max_order_price_deviation_bps` | Optional per-instrument price collar in basis points against the instrument's own book (excluding own resting orders). |
+| `max_order_price_deviation_bps` | Optional per-instrument price collar (safety bound blocking orders priced too far from the instrument's own book, excluding own resting orders), in basis points. |
 | `global_position_projectors` | Optional position conversion definitions. |
 | `pnl_mark_signal` | Optional Signal ID, or instrument-to-Signal-ID map. Without it, the runtime uses the first Actor valuation for each instrument. |
 | `pnl_monitor_params` | [PnL monitor](README.md#pnl-monitor) parameters. |
@@ -68,13 +70,13 @@ from monte.signals import Midpoint
 from monte.strategy import LinearProjector, Quoter, Strategy
 
 KURU2_INSTRUMENT = "KURU2.MONUSDC"
-PERPL_INSTRUMENT = "PERPL.MONAUSDP"
+CRYSTAL_INSTRUMENT = "CRYSTAL.MONUSDC"
 FIT_INSTRUMENT = "COINBASE.MONUSD"
 
 fair_value = Midpoint(FIT_INSTRUMENT)
 
 global_position_projector = LinearProjector(
-    instruments=[KURU2_INSTRUMENT, PERPL_INSTRUMENT],
+    instruments=[KURU2_INSTRUMENT, CRYSTAL_INSTRUMENT],
     weights=[1, 1],
 )
 
@@ -101,18 +103,18 @@ kuru2_quoter = Quoter(
     **common_quoter_params,
 )
 
-perpl_quoter = Quoter(
-    instrument=PERPL_INSTRUMENT,
+crystal_quoter = Quoter(
+    instrument=CRYSTAL_INSTRUMENT,
     baseline_edge_bps=5,
     global_position_projector_output_index=1,
     **common_quoter_params,
 )
 
 strategy = Strategy(
-    actors=[kuru2_quoter, perpl_quoter],
+    actors=[kuru2_quoter, crystal_quoter],
     pnl_mark_signal={
         KURU2_INSTRUMENT: fair_value,
-        PERPL_INSTRUMENT: fair_value,
+        CRYSTAL_INSTRUMENT: fair_value,
     },
     pnl_monitor_params={
         "drawdown_reduce": 500,
@@ -141,8 +143,8 @@ beyond subscribing to it. The feeds themselves stay generated.
 Venues that stream absolute level quantities (Binance, Bybit, Coinbase, Gate,
 Kraken, Lighter, OKX), and SLIPSTREAM, UNIV3, and UNIV4 pools, whose drawn books run to 501
 levels a side, can send far more book than a Strategy prices against.
-Holding it is not free: every change near the touch shifts the side, and every
-read of the book copies it.
+Holding it is not free: every change near the BBO (top of book) shifts the
+side, and every read of the book copies it.
 
 - A Coinbase ETH-USD book runs to about 19,500 levels, the furthest beyond a
   hundred times the midpoint.
@@ -181,6 +183,46 @@ Strategy(
     feed_settings={"COINBASE.ETHUSD": {"max_book_depth_bps": 200}},
 )
 ```
+
+### Feed policy overrides (live-to-replay parity)
+
+`feed_settings.<instrument>` also accepts three Engine feed policy overrides so
+offline `signal_sampling` and `strategy_simulation` replay with the same feed
+semantics as live `monte_bot`:
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `seeding_mode` | `"default"`, `"immediate"`, `"wait_for_snapshot"` | Override how the feed becomes valid (`"immediate"` seeds on the first book update or non-empty snapshot; `"wait_for_snapshot"` requires a non-empty book snapshot). |
+| `trades_lead_the_book` | `true` / `false` | Override `SourceExchange::trades_lead_the_book` (whether arriving trades adjust the local book). On ATLAS, omit to gate adjustments by sequence, set `false` to disable them, or `true` to apply them unconditionally. |
+| `caps_book_depth` | `true` / `false` | Override `SourceExchange::caps_book_depth` (whether `max_book_depth_bps` trimming applies). |
+
+Precedence and batch rules:
+
+- **Live runs (`--live`, `--shadow-live`, `--live-sim`):** `runtime.json`
+  `feed_overrides.<instrument>` merges field-by-field on top of `strategy.json`
+  `feed_settings.<instrument>`, which overrides `SourceExchange` defaults.
+- **Multi-case batch simulations:** every strategy case sharing a feed
+  instrument must resolve to the same effective `seeding_mode`,
+  `trades_lead_the_book`, and `caps_book_depth` policy because cases share one
+  `MarketDataEngine`; conflicting policies fail before replay starts.
+
+### `archive_source` and `archive_channel`
+
+When replaying feeds archived by `envelope_archiver` under
+`MARKET_DATA_ROOT/external/`, `feed_settings` can also select which historical
+archive a feed reads from:
+
+- `archive_source`: `"native"` (built-in venue archive only) or `"external"`
+  (canonical live-envelope archive under `MARKET_DATA_ROOT/external/`). Omit to
+  use the default routing (`EXT*` instruments resolve from `external/`, built-in
+  venues from their native archives).
+- `archive_channel`: lowercase channel directory (`[a-z0-9_-]`, for example
+  `"bbo"`) inside `MARKET_DATA_ROOT/external/<exchange>/<symbol>/<channel>/`.
+  Valid only when `archive_source` is `"external"` (or omitted, which implies
+  `"external"`).
+
+See [External Feeds & Archiving](../../operations/external-feeds.md) for the
+full external ingest, archiving, and replay workflow.
 
 ## Trading hours
 

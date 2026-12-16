@@ -15,6 +15,9 @@
 //!   or without `trade_id`
 //! - `{"asks":[L,...],"bids":[L,...],"type":"BookSnapshot"}`, each level
 //!   `{"price":P,"quantity":Q}`, with or without a leading `"order_count":N`
+//! - `{"key":K,"type":"Scalar"}` or `{"key":K,"type":"Scalar","value":V}`,
+//!   where `K` is a printable ASCII string with no escapes and `V` is a signed
+//!   finite JSON number (see [`Reader::signed_number`]) or `null`
 //! - `{"message":M,"type":"Status"}`
 //! - `{"type":"RowBoundary"}`
 //!
@@ -51,6 +54,16 @@ pub(super) fn parse_envelope(payload: &[u8]) -> Option<WireEnvelope<Vec<WireUpda
     reader.envelope()
 }
 
+/// A standalone canonical `updates` JSON array, or `None` to fall back to serde.
+pub(super) fn parse_updates(payload: &[u8]) -> Option<Vec<WireUpdate>> {
+    let mut reader = Reader {
+        bytes: payload,
+        at: 0,
+    };
+    let updates = reader.updates()?;
+    (reader.at == payload.len()).then_some(updates)
+}
+
 #[cfg(test)]
 pub(super) fn parse_number(input: &[u8]) -> Option<f64> {
     let mut reader = Reader {
@@ -58,6 +71,16 @@ pub(super) fn parse_number(input: &[u8]) -> Option<f64> {
         at: 0,
     };
     let value = reader.number()?;
+    (reader.at == input.len()).then_some(value)
+}
+
+#[cfg(test)]
+pub(super) fn parse_signed_number(input: &[u8]) -> Option<f64> {
+    let mut reader = Reader {
+        bytes: input,
+        at: 0,
+    };
+    let value = reader.signed_number()?;
     (reader.at == input.len()).then_some(value)
 }
 
@@ -184,6 +207,7 @@ impl<'a> Reader<'a> {
         let mut exchange = None;
         let mut instrument = None;
         let mut channel = None;
+        let mut market_type = None;
         let mut feed_id = None;
         let mut publisher_sequence = None;
         let mut publisher_session_id = None;
@@ -191,6 +215,7 @@ impl<'a> Reader<'a> {
         let mut received_ts_ns = None;
         let mut normalized_ts_ns = None;
         let mut published_ts_ns = None;
+        let mut source = None;
         let mut updates = None;
         loop {
             let key = self.string()?;
@@ -215,6 +240,10 @@ impl<'a> Reader<'a> {
                 b"channel" => {
                     mark_seen(&mut seen, 1 << 4)?;
                     channel = self.opt_ascii_string()?;
+                }
+                b"market_type" => {
+                    mark_seen(&mut seen, 1 << 13)?;
+                    market_type = self.opt_ascii_string()?;
                 }
                 b"feed_id" => {
                     mark_seen(&mut seen, 1 << 5)?;
@@ -244,6 +273,10 @@ impl<'a> Reader<'a> {
                     mark_seen(&mut seen, 1 << 11)?;
                     published_ts_ns = self.loose_u64()?;
                 }
+                b"source" => {
+                    mark_seen(&mut seen, 1 << 12)?;
+                    source = self.opt_source()?;
+                }
                 _ => self.skip_value(0)?,
             }
             if self.eat(b",").is_none() {
@@ -258,6 +291,7 @@ impl<'a> Reader<'a> {
             exchange,
             instrument,
             channel,
+            market_type,
             feed_id,
             publisher_sequence,
             publisher_session_id,
@@ -265,8 +299,49 @@ impl<'a> Reader<'a> {
             received_ts_ns,
             normalized_ts_ns,
             published_ts_ns,
+            source,
             updates,
         })
+    }
+
+    fn opt_source(&mut self) -> Option<Option<super::wire::WireSource>> {
+        if self.eat(b"null").is_some() {
+            return Some(None);
+        }
+        self.eat(b"{")?;
+        if self.eat(b"}").is_some() {
+            return Some(Some(super::wire::WireSource {
+                source_sequence: None,
+            }));
+        }
+        let mut seen_seq = false;
+        let mut source_sequence = None;
+        loop {
+            let key = self.string()?;
+            self.eat(b":")?;
+            match key {
+                b"source_sequence" => {
+                    if seen_seq {
+                        return None;
+                    }
+                    seen_seq = true;
+                    if self.eat(b"null").is_some() {
+                        source_sequence = None;
+                    } else if self.peek() == Some(b'-') {
+                        // Fall back to serde for negative integers (rare).
+                        return None;
+                    } else {
+                        source_sequence = self.loose_u64()?;
+                    }
+                }
+                _ => self.skip_value(0)?,
+            }
+            if self.eat(b",").is_none() {
+                self.eat(b"}")?;
+                break;
+            }
+        }
+        Some(Some(super::wire::WireSource { source_sequence }))
     }
 
     fn opt_ascii_string(&mut self) -> Option<Option<String>> {
@@ -455,6 +530,23 @@ impl<'a> Reader<'a> {
         if self.eat(b"{\"type\":\"RowBoundary\"}").is_some() {
             return Some(FlatUpdate::RowBoundary);
         }
+        if self.eat(b"{\"key\":").is_some() {
+            let key_bytes = self.string()?;
+            // `self.string()` guarantees printable ASCII (0x20..=0x7e), valid UTF-8.
+            let key = std::str::from_utf8(key_bytes).ok()?.to_owned();
+            self.eat(b",\"type\":\"Scalar\"")?;
+            let value = if self.eat(b",\"value\":").is_some() {
+                if self.eat(b"null").is_some() {
+                    None
+                } else {
+                    Some(self.signed_number()?)
+                }
+            } else {
+                None
+            };
+            self.eat(b"}")?;
+            return Some(FlatUpdate::Scalar { key, value });
+        }
         if self.eat(b"{\"message\":").is_some() {
             self.string()?;
             self.eat(b",\"type\":\"Status\"}")?;
@@ -477,10 +569,14 @@ impl<'a> Reader<'a> {
         self.eat(b",\"quantity\":")?;
         let quantity = self.number()?;
         let side = self.side()?;
+        let mut trade_id_core_seq = None;
         if self.eat(b",\"trade_id\":").is_some() {
             match self.peek()? {
                 b'"' => {
-                    self.string()?;
+                    let bytes = self.string()?;
+                    trade_id_core_seq = std::str::from_utf8(bytes)
+                        .ok()
+                        .and_then(crate::atlas::parse_trade_core_seq);
                 }
                 b'0'..=b'9' => {
                     self.number()?;
@@ -493,6 +589,7 @@ impl<'a> Reader<'a> {
             side,
             price,
             quantity,
+            trade_id_core_seq,
         })
     }
 
@@ -615,6 +712,16 @@ impl<'a> Reader<'a> {
             true => significand as f64 * scale,
             false => significand as f64 / scale,
         })
+    }
+
+    /// A signed finite JSON number read in one exact step, matching serde's
+    /// bits (IEEE 754 negation flips only the sign bit). Anything outside
+    /// [`Self::number`]'s exact-step range returns `None` to fall back to serde.
+    fn signed_number(&mut self) -> Option<f64> {
+        let negative = self.eat(b"-").is_some();
+        let value = self.number()?;
+        let value = if negative { -value } else { value };
+        value.is_finite().then_some(value)
     }
 
     /// Reads digits onto `value`, returning it and how many were read, or
