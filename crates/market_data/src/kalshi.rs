@@ -549,9 +549,9 @@ struct EventSnapshotMsg<'a> {
 #[derive(Debug, Deserialize)]
 struct PerpSnapshotMsg<'a> {
     market_ticker: &'a str,
-    #[serde(default)]
+    #[serde(default, rename = "bid")]
     bids: Option<Vec<[&'a str; 2]>>,
-    #[serde(default)]
+    #[serde(default, rename = "ask")]
     asks: Option<Vec<[&'a str; 2]>>,
 }
 
@@ -1238,6 +1238,25 @@ async fn connect_authenticated_ws(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perp_snapshot_seeds_levels_for_negative_deltas() {
+        let msg: PerpSnapshotMsg<'_> = serde_json::from_str(
+            r#"{"market_ticker":"KXBTCPERP","bid":[["0.0001","1.00"]],"ask":[["8.8000","6.00"]]}"#,
+        )
+        .unwrap();
+        let mut book = KalshiLocalBook::default();
+        book.apply_snapshot_levels(
+            parse_price_qty_pairs(&msg.bids.unwrap(), false).unwrap(),
+            parse_price_qty_pairs(&msg.asks.unwrap(), false).unwrap(),
+            1,
+        );
+        book.apply_delta(Side::Buy, 1, -100, 2).unwrap();
+        book.apply_delta(Side::Sell, 88000, -200, 3).unwrap();
+        let (bids, asks) = book.snapshot_levels();
+        assert!(bids.is_empty());
+        assert_eq!(asks[0].size, 4.0);
+    }
 
     #[test]
     fn event_yes_no_inversion_and_signed_deltas_are_exact() {

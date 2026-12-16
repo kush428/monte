@@ -21,6 +21,8 @@
 //!   `starting_position + session_net_fills`, and fails fatally on any
 //!   unexplained fill or position mismatch.
 
+mod cleanup;
+
 use super::orders::{KalshiOrderTracker, WsFillMsg, WsPrivateFrame, WsUserOrderMsg};
 use super::rest::{
     KalshiAmendOrderParams, KalshiCreateOrderParams, KalshiMarketInfo, KalshiRestClient,
@@ -41,6 +43,7 @@ use crate::wallet_balances::WalletBalance;
 use crate::worker::{
     COMMAND_CAPACITY, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
 };
+use cleanup::cancel_all_open_orders;
 use futures_util::{FutureExt, StreamExt};
 use monte_core::{InstrumentId, TimeInForce};
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
@@ -432,7 +435,7 @@ async fn run_connected_session(
                 match frame {
                     Some(Ok(Message::Text(text))) => {
                         last_rx = Instant::now();
-                        if let Some(fatal) = handle_ws_text(state, &text, output) {
+                        if let Some(fatal) = handle_ws_text(state, &text, output, true) {
                             return SessionEnd::Fatal { error: fatal, connected: true };
                         }
                     }
@@ -712,6 +715,7 @@ fn handle_ws_text(
     state: &mut SessionState,
     text: &str,
     output: &mut WorkerOutput,
+    advance_watermark: bool,
 ) -> Option<ExecutionError> {
     let now = now_timestamp_ns();
     let frame: WsPrivateFrame<'_> = match serde_json::from_str(text) {
@@ -736,13 +740,31 @@ fn handle_ws_text(
                     )));
                 }
             };
+            if msg.subaccount.unwrap_or_default() != state.config.subaccount.unwrap_or_default() {
+                return None;
+            }
             match state.tracker.on_ws_fill(&msg, now) {
-                Ok(events) => output.emit_all(events),
+                Ok(events) => {
+                    // Never advance past a disconnect gap while draining the new socket.
+                    if advance_watermark
+                        && !events.is_empty()
+                        && let Some(ts) = msg.ts_ms.map(|ms| ms / 1000).or(msg.ts)
+                    {
+                        let fill_secs = ts.min(now_unix_ms() / 1000) as i64;
+                        state.min_fill_ts_secs =
+                            state.min_fill_ts_secs.max(fill_secs - FILL_LOOKBACK_SECS);
+                    }
+                    output.emit_all(events);
+                }
                 Err(fatal) => return Some(ExecutionError::new(fatal)),
             }
         }
         "user_order" => {
             if let Ok(msg) = serde_json::from_str::<WsUserOrderMsg<'_>>(raw_msg.get()) {
+                if msg.subaccount.unwrap_or_default() != state.config.subaccount.unwrap_or_default()
+                {
+                    return None;
+                }
                 let events = state.tracker.on_ws_user_order(&msg, now);
                 output.emit_all(events);
             }
@@ -797,7 +819,7 @@ async fn recover_session(
         while let Some(frame) = socket.next().now_or_never().flatten() {
             match frame {
                 Ok(Message::Text(text)) => {
-                    if let Some(fatal) = handle_ws_text(state, &text, output) {
+                    if let Some(fatal) = handle_ws_text(state, &text, output, false) {
                         return Err(fatal);
                     }
                 }
@@ -896,28 +918,6 @@ async fn recover_session(
     }
 
     Ok(true)
-}
-
-async fn cancel_all_open_orders(state: &mut SessionState, output: &mut WorkerOutput) {
-    let open = state.tracker.open_venue_orders();
-    for (internal_id, vid) in open {
-        if let Ok(resp) = state
-            .rest
-            .cancel_order(
-                state.config.category,
-                &vid,
-                &state.config.ticker,
-                state.tracker.rules().exchange_index,
-                state.config.subaccount,
-            )
-            .await
-        {
-            let events = state
-                .tracker
-                .on_cancel_accepted(&internal_id, &resp, now_timestamp_ns());
-            output.emit_all(events);
-        }
-    }
 }
 
 /// Open an authenticated Kalshi WebSocket connection (signing `GET <ws_path>`

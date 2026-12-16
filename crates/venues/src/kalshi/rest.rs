@@ -423,7 +423,7 @@ impl KalshiRestClient {
                 KalshiCategory::Perp if params.reduce_only => Some(true),
                 _ => None,
             },
-            subaccount: params.subaccount,
+            subaccount: Some(params.subaccount.unwrap_or_default()),
             exchange_index: match category {
                 KalshiCategory::Event => params.exchange_index,
                 KalshiCategory::Perp => None,
@@ -469,9 +469,7 @@ impl KalshiRestClient {
                 query.push(("exchange_index", idx.to_string()));
             }
         }
-        if let Some(sub) = subaccount {
-            query.push(("subaccount", sub.to_string()));
-        }
+        query.push(("subaccount", subaccount.unwrap_or_default().to_string()));
         let url = format!("{}{}", self.base_url, rel_path);
         let start_ts = now_ns();
         let resp = match self.http.delete(&url).headers(headers).query(&query).send().await {
@@ -526,9 +524,10 @@ impl KalshiRestClient {
             },
         };
         let mut query: Vec<(&str, String)> = Vec::new();
-        if let Some(sub) = params.subaccount {
-            query.push(("subaccount", sub.to_string()));
-        }
+        query.push((
+            "subaccount",
+            params.subaccount.unwrap_or_default().to_string(),
+        ));
         let url = format!("{}{}", self.base_url, rel_path);
         let start_ts = now_ns();
         let resp = match self
@@ -571,9 +570,7 @@ impl KalshiRestClient {
             if let Some(t) = ticker {
                 query.push(("ticker", t.to_owned()));
             }
-            if let Some(sub) = subaccount {
-                query.push(("subaccount", sub.to_string()));
-            }
+            query.push(("subaccount", subaccount.unwrap_or_default().to_string()));
             if let Some(c) = &cursor {
                 query.push(("cursor", c.clone()));
             }
@@ -633,7 +630,8 @@ impl KalshiRestClient {
         };
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..50 {
+        let mut cursors = std::collections::HashSet::new();
+        loop {
             let headers = self.sign_headers("GET", rel_path)?;
             let mut query: Vec<(&str, String)> = vec![
                 ("ticker", ticker.to_owned()),
@@ -642,9 +640,7 @@ impl KalshiRestClient {
             if let Some(ts) = min_ts_secs {
                 query.push(("min_ts", ts.to_string()));
             }
-            if let Some(sub) = subaccount {
-                query.push(("subaccount", sub.to_string()));
-            }
+            query.push(("subaccount", subaccount.unwrap_or_default().to_string()));
             if let Some(c) = &cursor {
                 query.push(("cursor", c.clone()));
             }
@@ -699,18 +695,20 @@ impl KalshiRestClient {
                     ts_ms,
                 });
             }
-            match page.cursor {
-                Some(next) if !next.is_empty() => cursor = Some(next),
-                _ => return Ok(all),
+            let Some(next) = page.cursor.filter(|c| !c.is_empty()) else {
+                return Ok(all);
+            };
+            if !cursors.insert(next.clone()) {
+                return Err(KalshiHttpError {
+                    status: 200,
+                    code: "pagination_loop".into(),
+                    message: format!("Kalshi {rel_path} repeated a fill cursor"),
+                    details: String::new(),
+                    transport_error: None,
+                });
             }
+            cursor = Some(next);
         }
-        Err(KalshiHttpError {
-            status: 0,
-            code: "pagination_limit".to_owned(),
-            message: format!("Kalshi {rel_path} exceeded 50 pages without exhausting cursor"),
-            details: String::new(),
-            transport_error: None,
-        })
     }
 
     /// Read the signed position in contracts for `ticker` (positive = long YES
@@ -729,9 +727,7 @@ impl KalshiRestClient {
                     ("ticker", ticker.to_owned()),
                     ("settlement_status", "unsettled".to_owned()),
                 ];
-                if let Some(sub) = subaccount {
-                    query.push(("subaccount", sub.to_string()));
-                }
+                query.push(("subaccount", subaccount.unwrap_or_default().to_string()));
                 let url = format!("{}{}", self.base_url, rel_path);
                 let resp = self
                     .http
@@ -764,9 +760,7 @@ impl KalshiRestClient {
                 let rel_path = "/margin/positions";
                 let headers = self.sign_headers("GET", rel_path)?;
                 let mut query: Vec<(&str, String)> = vec![("ticker", ticker.to_owned())];
-                if let Some(sub) = subaccount {
-                    query.push(("subaccount", sub.to_string()));
-                }
+                query.push(("subaccount", subaccount.unwrap_or_default().to_string()));
                 let url = format!("{}{}", self.base_url, rel_path);
                 let resp = self
                     .http
@@ -806,10 +800,11 @@ impl KalshiRestClient {
             KalshiCategory::Perp => "/margin/balance",
         };
         let headers = self.sign_headers("GET", rel_path)?;
-        let mut query: Vec<(&str, String)> = Vec::new();
-        if let Some(sub) = subaccount {
-            query.push(("subaccount", sub.to_string()));
-        }
+        let subaccount = subaccount.unwrap_or_default();
+        let query = match category {
+            KalshiCategory::Event => [("subaccount", subaccount.to_string())],
+            KalshiCategory::Perp => [("compute_available_balance", "true".to_owned())],
+        };
         let url = format!("{}{}", self.base_url, rel_path);
         let resp = self
             .http
@@ -820,14 +815,26 @@ impl KalshiRestClient {
             .await
             .map_err(transport_err)?;
         let body: BalanceEnvelope = parse_json_response(resp).await?;
-        let available_dollars = body
-            .balance_dollars
-            .as_deref()
-            .or(body.available_balance.as_deref())
-            .or(body.settled_funds.as_deref())
-            .and_then(|s| s.parse::<f64>().ok())
-            .or_else(|| body.balance_cents.map(|c| c as f64 / 100.0))
-            .unwrap_or(0.0);
+        let available_dollars = match category {
+            KalshiCategory::Event => body
+                .balance_dollars
+                .as_deref()
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| body.balance_cents.map(|c| c as f64 / 100.0)),
+            KalshiCategory::Perp => body
+                .subaccount_balances
+                .iter()
+                .find(|b| b.subaccount == subaccount)
+                .and_then(|b| b.available_balance.parse::<f64>().ok()),
+        }
+        .filter(|amount| amount.is_finite())
+        .ok_or_else(|| KalshiHttpError {
+            status: 200,
+            code: "decode_error".into(),
+            message: format!("missing or invalid available balance for subaccount {subaccount}"),
+            details: String::new(),
+            transport_error: None,
+        })?;
         let portfolio_value_dollars = body
             .portfolio_value_dollars
             .as_deref()
@@ -1255,11 +1262,15 @@ struct BalanceEnvelope {
     #[serde(default)]
     balance_dollars: Option<String>,
     #[serde(default)]
-    available_balance: Option<String>,
-    #[serde(default)]
-    settled_funds: Option<String>,
+    subaccount_balances: Vec<MarginSubaccountBalance>,
     #[serde(default)]
     portfolio_value_dollars: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MarginSubaccountBalance {
+    subaccount: u32,
+    available_balance: String,
 }
 
 #[cfg(test)]

@@ -46,6 +46,11 @@ struct FakeState {
     ws_tx: Option<mpsc::UnboundedSender<Message>>,
     canceled_ids: Vec<String>,
     signed_requests: usize,
+    lose_create_reply: bool,
+    lose_cancel: bool,
+    hide_next_listing: bool,
+    fill_pages: usize,
+    paths: Vec<String>,
 }
 
 impl FakeState {
@@ -62,6 +67,11 @@ impl FakeState {
             ws_tx: None,
             canceled_ids: Vec::new(),
             signed_requests: 0,
+            lose_create_reply: false,
+            lose_cancel: false,
+            hide_next_listing: false,
+            fill_pages: 0,
+            paths: Vec::new(),
         }
     }
 }
@@ -162,6 +172,9 @@ impl FakeKalshiServer {
 }
 
 async fn handle_ws(stream: tokio::net::TcpStream, state: Arc<Mutex<FakeState>>) {
+    if state.lock().unwrap().lose_create_reply {
+        return; // Keep the worker in recovery until shutdown.
+    }
     let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
         return;
     };
@@ -217,6 +230,7 @@ async fn handle_http(stream: &mut tokio::net::TcpStream, state: Arc<Mutex<FakeSt
     let path = full_path.split('?').next().unwrap_or(full_path);
 
     let has_sig = lines.any(|l| l.to_ascii_lowercase().starts_with("kalshi-access-signature:"));
+    state.lock().unwrap().paths.push(full_path.to_owned());
     if has_sig {
         state.lock().unwrap().signed_requests += 1;
     }
@@ -280,6 +294,9 @@ fn route_http(
     if method == "GET"
         && (path == "/trade-api/v2/portfolio/orders" || path == "/trade-api/v2/margin/orders")
     {
+        if std::mem::take(&mut st.hide_next_listing) {
+            return (200, json!({"orders": [], "cursor": ""}));
+        }
         let orders: Vec<Value> = st
             .orders
             .values()
@@ -303,6 +320,13 @@ fn route_http(
     if method == "GET"
         && (path == "/trade-api/v2/portfolio/fills" || path == "/trade-api/v2/margin/fills")
     {
+        if st.fill_pages > 0 {
+            st.fill_pages -= 1;
+            return (
+                200,
+                json!({"fills": [], "cursor": format!("page{}", st.fill_pages)}),
+            );
+        }
         return (200, json!({ "fills": st.fills, "cursor": "" }));
     }
 
@@ -336,6 +360,18 @@ fn route_http(
     if method == "GET"
         && (path == "/trade-api/v2/portfolio/balance" || path == "/trade-api/v2/margin/balance")
     {
+        if path.ends_with("/margin/balance") {
+            return (
+                200,
+                json!({
+                    "settled_funds": "900.0000",
+                    "subaccount_balances": [
+                        {"subaccount":0, "available_balance":"42.0000"},
+                        {"subaccount":3, "available_balance":"7.0000"}
+                    ]
+                }),
+            );
+        }
         return (200, json!({ "balance": 100000, "balance_dollars": "1000.0000" }));
     }
 
@@ -370,6 +406,10 @@ fn route_http(
                     status: "resting".to_owned(),
                 },
             );
+        }
+        if st.lose_create_reply {
+            st.hide_next_listing = true;
+            return (503, json!({}));
         }
         return (
             201,
@@ -423,6 +463,9 @@ fn route_http(
             || path.starts_with("/trade-api/v2/margin/orders/"))
     {
         let oid = path.rsplit('/').next().unwrap_or("").to_owned();
+        if std::mem::take(&mut st.lose_cancel) {
+            return (503, json!({}));
+        }
         st.canceled_ids.push(oid.clone());
         if let Some(o) = st.orders.get_mut(&oid) {
             o.status = "canceled".to_owned();
@@ -535,7 +578,8 @@ fn event_lifecycle_submit_fill_amend_cancel_and_shutdown() {
         },
     );
     let server = FakeKalshiServer::start(init);
-    let cfg = test_config(&server, KalshiCategory::Event, "KXTEST-26DEC");
+    let mut cfg = test_config(&server, KalshiCategory::Event, "KXTEST-26DEC");
+    cfg.subaccount = None;
     let (mut venue, info) = connect_kalshi_live_venue(cfg).expect("connect");
     assert_eq!(info.raw_position, 0.0);
     assert!(
@@ -547,6 +591,12 @@ fn event_lifecycle_submit_fill_amend_cancel_and_shutdown() {
             .contains(&"stale-1".to_owned()),
         "startup must cancel stale resting order on our market"
     );
+
+    for path in &server.state.lock().unwrap().paths {
+        if path.contains("/portfolio/") {
+            assert!(path.contains("subaccount=0"), "{path}");
+        }
+    }
 
     // 1. Submit GTC bid
     venue
@@ -574,6 +624,13 @@ fn event_lifecycle_submit_fill_amend_cancel_and_shutdown() {
             "ts_ms": 1797000000500_u64
         }
     });
+    let mut foreign = fill_msg.clone();
+    foreign["msg"]["subaccount"] = json!(3);
+    foreign["msg"]["order_id"] = json!("foreign");
+    server.send_ws_json(foreign);
+    server.send_ws_json(json!({"type":"user_order","msg":{
+        "order_id":"oid-1","subaccount_number":3,"status":"canceled"
+    }}));
     server.send_ws_json(fill_msg.clone());
     server.send_ws_json(fill_msg);
     let evs = drain_until(&mut venue, |e| {
@@ -619,6 +676,22 @@ fn event_lifecycle_submit_fill_amend_cancel_and_shutdown() {
         ev,
         OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "o1"
     )));
+
+    // The first DELETE never reaches the matching engine. Recovery must
+    // release the pending cancel so the caller can retry it.
+    {
+        let mut st = server.state.lock().unwrap();
+        st.lose_cancel = true;
+        st.position = 4.0;
+    }
+    venue
+        .cancel(make_cancel("o2", "KALSHI.KXTEST-26DEC", Side::Buy))
+        .unwrap();
+    drain_until(&mut venue, |events| {
+        events.iter().any(|e| matches!(
+            e, OrderEvent::CancelRejected { internal_order_id, .. } if internal_order_id.as_str() == "o2"
+        ))
+    });
 
     // 4. Cancel amended order
     venue
@@ -684,6 +757,7 @@ fn perp_reconnect_reconciles_missed_fill_and_position() {
     {
         let mut st = server.state.lock().unwrap();
         st.orders.get_mut("oid-1").unwrap().status = "executed".to_owned();
+        st.fill_pages = 51;
         st.position = 2.5;
         st.fills.push(json!({
             "trade_id": "pt-1",
@@ -759,5 +833,117 @@ fn every_request_is_timed_sent_or_not() {
                 && t.timing.send_done_ts.is_some()
         }),
         "sent request must record send_start_ts and send_done_ts"
+    );
+}
+
+#[test]
+fn shutdown_finds_unacknowledged_create_by_client_id() {
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Event, "KXTEST-26DEC"));
+    let cfg = test_config(&server, KalshiCategory::Event, "KXTEST-26DEC");
+    let (mut venue, _) = connect_kalshi_live_venue(cfg).unwrap();
+    server.state.lock().unwrap().lose_create_reply = true;
+    venue
+        .submit(make_submit(
+            "o1",
+            "KALSHI.KXTEST-26DEC",
+            Side::Buy,
+            0.55,
+            10.0,
+            true,
+        ))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.state.lock().unwrap().orders.is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(venue);
+    let st = server.state.lock().unwrap();
+    assert_eq!(st.canceled_ids, ["oid-1"]);
+    assert_eq!(st.orders["oid-1"].status, "canceled");
+    assert!(st.paths.last().unwrap().contains("/portfolio/orders?"));
+}
+
+#[test]
+fn late_parent_fill_uses_client_id_and_counts_towards_child_total() {
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Event, "KXTEST-26DEC"));
+    let mut cfg = test_config(&server, KalshiCategory::Event, "KXTEST-26DEC");
+    cfg.subaccount = Some(3);
+    let (mut venue, _) = connect_kalshi_live_venue(cfg).unwrap();
+    let instrument = "KALSHI.KXTEST-26DEC";
+    venue
+        .submit(make_submit(
+            "parent",
+            instrument,
+            Side::Buy,
+            0.55,
+            10.0,
+            true,
+        ))
+        .unwrap();
+    drain_until(&mut venue, |e| {
+        e.iter().any(|ev| matches!(ev, OrderEvent::Accepted { .. }))
+    });
+    let parent = server.state.lock().unwrap().orders["oid-1"]
+        .client_order_id
+        .clone();
+    venue
+        .replace(ReplaceOrderRequest {
+            cancel: make_cancel("parent", instrument, Side::Buy),
+            submit: make_submit("child", instrument, Side::Buy, 0.56, 6.0, true),
+        })
+        .unwrap();
+    drain_until(&mut venue, |e| {
+        e.iter().any(|ev| matches!(ev, OrderEvent::Accepted { .. }))
+    });
+    let child = server.state.lock().unwrap().orders["oid-1"]
+        .client_order_id
+        .clone();
+    for (id, client, count, price, done) in [
+        ("parent", parent, "2.00", "0.5500", false),
+        ("child", child, "4.00", "0.5600", true),
+    ] {
+        server.send_ws_json(json!({"type":"fill","msg":{
+            "trade_id":id, "order_id":"oid-1", "client_order_id":client,
+            "subaccount":3, "book_side":"bid", "yes_price_dollars":price,"count_fp":count
+        }}));
+        let events = drain_until(&mut venue, |e| {
+            e.iter().any(|ev| matches!(ev, OrderEvent::Filled { .. }))
+        });
+        assert!(events.iter().any(|ev| matches!(
+            ev, OrderEvent::Filled { internal_order_id, left_book, .. }
+                if internal_order_id.as_str() == id && *left_book == done
+        )));
+    }
+}
+
+#[test]
+fn margin_balance_selects_available_funds_for_configured_subaccount() {
+    use super::live::{KalshiBalanceParams, fetch_kalshi_balances};
+    let server = FakeKalshiServer::start(FakeState::new(KalshiCategory::Perp, "KXXRPPERP"));
+    let cfg = test_config(&server, KalshiCategory::Perp, "KXXRPPERP");
+    let balances = fetch_kalshi_balances(&KalshiBalanceParams {
+        rest_url: server.rest_url.clone(),
+        category: cfg.category,
+        ticker: cfg.ticker,
+        instrument_label: "KALSHI.PERP.XRPUSDP".into(),
+        subaccount: Some(3),
+        credentials: cfg.credentials,
+    })
+    .unwrap();
+    assert_eq!(
+        balances.iter().find(|b| b.asset == "USD").unwrap().amount,
+        "7.0000"
+    );
+    let st = server.state.lock().unwrap();
+    assert!(
+        st.paths
+            .iter()
+            .any(|p| p.ends_with("/margin/balance?compute_available_balance=true"))
+    );
+    assert!(
+        st.paths
+            .iter()
+            .any(|p| p.contains("/margin/positions?") && p.contains("subaccount=3"))
     );
 }

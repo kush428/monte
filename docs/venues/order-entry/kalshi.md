@@ -49,7 +49,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 ## Position and Margin
 
 - **Starting position:** read at startup from `GET /portfolio/positions` (event) or `GET /margin/positions` (perp). For event markets, the runtime subtracts `target_base_quantity`.
-- **Wallet telemetry:** polls `GET .../balance` and `GET .../positions` for USD `available` balance and instrument `position`.
+- **Wallet telemetry:** polls `GET .../balance` and `GET .../positions` for USD `available` balance and instrument `position`. Perp telemetry requests `compute_available_balance=true` and reads `available_balance` for the selected subaccount. Kalshi returns HTTP 403 for accounts without margin access.
 
 ## Startup and Shutdown
 
@@ -66,14 +66,14 @@ Shutdown:
 | --- | --- |
 | **Graceful shutdown** | Cancels all open orders on this ticker individually via `DELETE .../orders/{id}` (`shutdown_grace_secs`: `10` s) |
 | **Market pause** | `cancel_order_on_pause: true` (default) asks Kalshi to cancel resting orders if the market pauses |
-| **Fatal / drop sweep** | Cancels open orders on this ticker before exiting |
+| **Fatal / drop sweep** | Cancels tracked orders individually, matches ambiguous creates and amends by client ID, and verifies that no tracked orders remain resting |
 
 ## Failures and Recovery
 
 | Condition | Severity | Behavior |
 | --- | --- | --- |
 | **HTTP `429` / `too_many_requests`** | Backoff | `RejectReason::RateLimited` → strategy rate-limit backoff |
-| **Ambiguous REST reply (`408`/`5xx`/transport) or User WS disconnect/silence (>45 s)** | Recoverable | Reconnects User WS, reconciles `GET .../fills` and `GET .../orders`, settles any filled/canceled orders, and verifies position against `GET .../positions` |
+| **Ambiguous REST reply (`408`/`5xx`/transport) or User WS disconnect/silence (>45 s)** | Recoverable | Reconnects User WS, reconciles `GET .../fills` and `GET .../orders`, settles any filled/canceled orders, and verifies position against `GET .../positions`. If an order still rests after an ambiguous cancel, the worker emits `CancelRejected` so the caller can retry |
 | **Post-reconnect position mismatch** | Fatal | Cancels open orders and stops |
 
 ## Configuration
@@ -122,7 +122,7 @@ Shutdown:
 | `tick_size` | Yes | — | Base-unit tick size (`wire_tick / contract_size`, e.g. `1.0` for `KXBTCPERP` with wire tick `0.0001` and `contract_size = 0.0001`), verified against Kalshi market metadata at startup |
 | `target_base_quantity` | Event only | — | Target YES contract inventory offset (forbidden on `perp`) |
 | `environment` | No | `"prod"` | `"prod"` or `"demo"` |
-| `subaccount` | No | *(primary)* | Optional Kalshi subaccount index (0–63) |
+| `subaccount` | No | *(primary)* | Subaccount index (0–63). Omission selects primary (0) for REST and private WebSocket updates. Set the index explicitly for a key restricted to a numbered subaccount. |
 | `self_trade_prevention` | No | `"taker_at_cross"` | `"taker_at_cross"` or `"maker"` |
 | `cancel_order_on_pause` | No | `true` | Cancel resting orders if Kalshi pauses the market |
 | `rest_url` | No | *(per env)* | Optional REST base URL override |

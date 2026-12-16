@@ -41,7 +41,7 @@ Live-only incremental L2 order book and real-time public trade stream for Kalshi
   - `orderbook_delta` delivers signed `delta_fp` on `side: "yes" | "no"` at `price_dollars`.
   - `kalshi_recorder` maintains an exact fixed-point `KalshiLocalBook` (`1e-4` dollar ticks, `1e-2` contract lots), inverting `no` levels to YES asks at `1.0000 - price`, and archives/publishes post-delta absolute level sizes through the shared `LevelPayload` normalizer so live NATS output matches replay byte for byte.
 - **Perp/margin markets (`KALSHI_CATEGORY=perp`):**
-  - `orderbook_snapshot` delivers `bids` and `asks`, and `orderbook_delta` delivers signed `delta` on `side: "bid" | "ask"` at `price` (dollars per contract).
+  - `orderbook_snapshot` delivers `bid` and `ask` arrays, and `orderbook_delta` delivers signed `delta` on `side: "bid" | "ask"` at `price` (dollars per contract).
 - **1-minute book images:** every seeded market writes a full `Snapshot` row once per minute so late consumers and historical windows can seed quickly.
 
 ### Trades and book alignment

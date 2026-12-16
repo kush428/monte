@@ -37,6 +37,7 @@ pub struct WsPrivateFrame<'a> {
 /// Typed `fill` message payload (supports both Event and Margin schemas).
 #[derive(Debug, Deserialize)]
 pub struct WsFillMsg<'a> {
+    pub subaccount: Option<u32>,
     pub trade_id: &'a str,
     pub order_id: &'a str,
     #[serde(default)]
@@ -72,6 +73,8 @@ pub struct WsFillMsg<'a> {
 /// Typed `user_order` message payload (supports both Event and Margin schemas).
 #[derive(Debug, Deserialize)]
 pub struct WsUserOrderMsg<'a> {
+    #[serde(alias = "subaccount_number")]
+    pub subaccount: Option<u32>,
     pub order_id: &'a str,
     #[serde(default)]
     pub client_order_id: Option<&'a str>,
@@ -123,7 +126,7 @@ pub struct PreparedAmend {
     pub new_client_order_id: String,
     pub side: Side,
     pub new_price_ticks: i64,
-    pub new_resting_qty_lots: u64,
+    pub total_lots: u64,
     pub total_count_str: String,
     pub price_str: String,
 }
@@ -152,6 +155,7 @@ pub struct KalshiOrderTracker {
     by_cloid: HashMap<String, InternalOrderId>,
     by_venue_id: HashMap<String, InternalOrderId>,
     pending_amend: Option<PreparedAmend>,
+    successors: HashMap<InternalOrderId, InternalOrderId>,
     seen_trade_ids: HashSet<String>,
     /// Signed position in hundredths of a contract (`100` = 1.00 contract).
     position_lots: i128,
@@ -167,6 +171,7 @@ impl KalshiOrderTracker {
             by_cloid: HashMap::new(),
             by_venue_id: HashMap::new(),
             pending_amend: None,
+            successors: HashMap::new(),
             seen_trade_ids: HashSet::new(),
             position_lots: starting_position_lots,
         }
@@ -212,6 +217,20 @@ impl KalshiOrderTracker {
                     .map(|vid| (o.internal_id.clone(), vid.clone()))
             })
             .collect()
+    }
+
+    /// A lost create or amend response can leave only a client ID to cancel by.
+    pub(super) fn cleanup_order_id(&self, order: &KalshiRestOrder) -> Option<InternalOrderId> {
+        if !order.ticker.eq_ignore_ascii_case(self.ticker()) {
+            return None;
+        }
+        let client_id = order.client_order_id.as_deref();
+        if let Some(amend) = &self.pending_amend
+            && client_id == Some(amend.new_client_order_id.as_str())
+        {
+            return Some(amend.replacement.parent.clone());
+        }
+        self.resolve_order_id(&order.order_id, client_id)
     }
 
     fn next_client_order_id(&mut self) -> String {
@@ -415,6 +434,11 @@ impl KalshiOrderTracker {
         let new_price_ticks = self.rules.validate_price(request.submit.price)?;
         let new_resting_qty_lots = self.rules.validate_qty(request.submit.quantity)?;
         let replacement = request.replacement();
+        if self.orders.contains_key(&replacement.child) {
+            return Err(RejectReason::InvalidOrder(
+                "reused Kalshi amend child ID".into(),
+            ));
+        }
 
         let (vid, old_cloid, side, filled_lots) = {
             let Some(parent) = self.orders.get(&replacement.parent) else {
@@ -453,7 +477,7 @@ impl KalshiOrderTracker {
             new_client_order_id: new_cloid,
             side,
             new_price_ticks,
-            new_resting_qty_lots,
+            total_lots,
             total_count_str: format_qty_lots(total_lots),
             price_str: format_price_ticks(new_price_ticks),
         };
@@ -467,6 +491,10 @@ impl KalshiOrderTracker {
         new_venue_order_id: &str,
         stamp: Stamp,
     ) -> Vec<VenueEvent> {
+        self.successors.insert(
+            prepared.replacement.parent.clone(),
+            prepared.replacement.child.clone(),
+        );
         let mut filled_lots = 0_u64;
         if let Some(parent) = self.orders.get_mut(&prepared.replacement.parent) {
             parent.terminal = true;
@@ -477,7 +505,7 @@ impl KalshiOrderTracker {
             client_order_id: prepared.new_client_order_id.clone(),
             venue_order_id: Some(new_venue_order_id.to_owned()),
             side: prepared.side,
-            qty_lots: filled_lots.saturating_add(prepared.new_resting_qty_lots),
+            qty_lots: prepared.total_lots,
             filled_lots,
             is_ioc: false,
             ioc_final_filled_lots: None,
@@ -693,7 +721,7 @@ impl KalshiOrderTracker {
             order.terminal = true;
         }
         events.push(stamp.event(OrderEvent::Filled {
-            internal_order_id: internal_id,
+            internal_order_id: internal_id.clone(),
             fill_id: trade_id.to_owned(),
             liquidity,
             side,
@@ -704,6 +732,23 @@ impl KalshiOrderTracker {
             left_book,
             timestamp: stamp.timestamp(),
         }));
+        // Each amend specifies a cumulative count. A delayed parent fill consumes
+        // capacity on every successor, but only changes the position once.
+        let mut cursor = &internal_id;
+        while let Some(child) = self.successors.get(cursor) {
+            let successor = self.orders.get_mut(child).expect("tracked amend child");
+            successor.filled_lots = successor.filled_lots.saturating_add(fill_lots);
+            if !successor.terminal && successor.filled_lots >= successor.qty_lots {
+                // Child fills may have arrived first during REST reconciliation.
+                successor.terminal = true;
+                events.push(stamp.event(OrderEvent::Expired {
+                    internal_order_id: child.clone(),
+                    transaction_hash: None,
+                    timestamp: stamp.timestamp(),
+                }));
+            }
+            cursor = child;
+        }
         Ok(events)
     }
 
@@ -828,6 +873,15 @@ impl KalshiOrderTracker {
                         .is_some_and(|c| c == order.client_order_id)
             });
             if let Some(rest_ord) = matched {
+                if order.cancel_requested {
+                    order.cancel_requested = false;
+                    events.push(Stamp::Local(now).event(OrderEvent::CancelRejected {
+                        internal_order_id: order.internal_id.clone(),
+                        transaction_hash: None,
+                        reason: RejectReason::NotSent("order still resting after reconnect".into()),
+                        timestamp: now,
+                    }));
+                }
                 if order.venue_order_id.is_none() {
                     order.venue_order_id = Some(rest_ord.order_id.clone());
                     new_venue_bindings.push((rest_ord.order_id.clone(), order.internal_id.clone()));
@@ -878,14 +932,10 @@ impl KalshiOrderTracker {
         venue_order_id: &str,
         client_order_id: Option<&str>,
     ) -> Option<InternalOrderId> {
-        if let Some(id) = self.by_venue_id.get(venue_order_id) {
-            return Some(id.clone());
-        }
-        if let Some(cloid) = client_order_id {
-            if let Some(id) = self.by_cloid.get(cloid) {
-                return Some(id.clone());
-            }
-        }
-        None
+        // Native amend can reuse the parent's venue ID.
+        client_order_id
+            .and_then(|id| self.by_cloid.get(id))
+            .or_else(|| self.by_venue_id.get(venue_order_id))
+            .cloned()
     }
 }
