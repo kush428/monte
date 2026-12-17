@@ -718,7 +718,7 @@ impl StrategyEngine {
             .collect()
     }
 
-    /// Track which of this strategy's feeds are crossed, and cancel every open
+    /// Track which required books are crossed, and cancel every open
     /// order when one becomes crossed: prices from a book that cannot exist
     /// are not to be quoted against. The feed is invalid until it uncrosses,
     /// so no Actor quotes meanwhile. The question is asked of the feeds rather
@@ -772,7 +772,7 @@ impl StrategyEngine {
         )
     }
 
-    /// This strategy's feeds whose book is crossed, as of the last cycle.
+    /// Feeds whose required book was crossed at the last cycle.
     pub fn crossed_feeds(&self) -> &BTreeSet<InstrumentId> {
         &self.crossed_feeds
     }
@@ -1012,6 +1012,7 @@ impl StrategyEngine {
         force_actor_evaluation: bool,
         trigger_type: ActionTriggerType,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        self.feed_indices.note_book_data(&self.market_data);
         let feeds_valid = self.feeds_valid();
         self.with_fair_values(|engine, fair_values| {
             engine.collect_cycle_from(
@@ -1089,8 +1090,12 @@ impl StrategyEngine {
             || side_block_released
             || self.strategy.state.mode != prior_mode
             || (feeds_valid && std::mem::take(&mut self.held_for_unseeded_feeds));
+        // A traded book can arrive after its valuation has settled. Wake
+        // only Actors on that instrument, even without a Signal change.
+        let first_books = self.feed_indices.take_first_books();
         if !feeds_valid
             || (!force_all
+                && first_books.is_empty()
                 && !self
                     .strategy
                     .actor_valuation_notifications_changed(notifications))
@@ -1170,11 +1175,12 @@ impl StrategyEngine {
         self.sync_resting_orders_if_dirty();
         #[cfg(feature = "profiling")]
         let actor_start = profile_start(self.profile.enabled());
-        let order_intents = self.strategy.collect_actor_intents_from_updates(
+        let order_intents = self.strategy.collect_actor_intents_from_updates_and_books(
             fair_values,
             books,
             notifications,
             force_all,
+            &first_books,
         );
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.actor_intents, actor_start);

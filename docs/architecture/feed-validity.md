@@ -234,7 +234,11 @@ though the offline correctness invariant in
 [Market Data Correctness](market-data-correctness.md) flags locked books during
 feed validation.
 
-When a feed becomes crossed, the strategy:
+A book with `requires_book: false` still reports its crossed state in strategy
+status. Its crossings and recoveries produce no strategy or live loop log
+entries.
+
+When a required book crosses, the strategy takes the following steps.
 
 1. treats the feed as invalid, so no Actor runs;
 2. cancels every open order, with action trigger `crossed_book`;
@@ -243,7 +247,7 @@ When a feed becomes crossed, the strategy:
    <bid> above best ask <ask>; ...` and writes it as an error to the strategy
    log.
 
-The feed is valid again as soon as an update leaves it uncrossed, which logs
+When that book uncrosses, the live loop logs
 `live feed <instrument> uncrossed at publisher_sequence <sequence>,
 publisher_session_id <session>` (info in the strategy log).
 
@@ -367,7 +371,8 @@ that feed:
   valued by it acts as on any invalid valuation.
 - An Actor quoting its instrument runs while the book has no levels, against
   an empty book, once the feed has shown any book data, which a snapshot
-  with no levels counts as. Until then that Actor alone waits, so it never
+  with no levels counts as. The first frame wakes the Actor even when its
+  valuation is unchanged. Until then that Actor alone waits, so it never
   quotes a book it has not seen. Without the setting such an Actor is
   skipped, even on a seeded feed whose levels have all gone, except in a
   cancel-only mode.
@@ -379,17 +384,18 @@ that feed:
 ## Where validity shows
 
 - **Strategy status** (`strategy.<id>.status`): `feeds_valid`, and a `feeds`
-  list with `valid`, `stale`, `crossed`, and `gapped` per instrument.
+  list with `requires_book`, `valid`, `stale`, `crossed`, and `gapped` per instrument.
 - **Viewer**: a held strategy is badged `crossed`, `stale`, `gapped`, or
   `unseeded`, naming the feeds holding it; an unseeded ladder (order-book view)
   is marked rather than shown as a thin book.
 - **Strategy log** (the viewer's log pane and the strategy log file): going
-  stale or crossed is an `ERROR` line, becoming fresh or uncrossed an `INFO`
+  stale or crossing a required book is an `ERROR` line, recovering an `INFO`
   line, and a feed removing stale orders a `WARN` line. "Errors only" hides the
   `INFO` lines.
-- **Live loop** (stdout, so journald): the status line names every invalid feed
-  in `waiting_for_feeds`; the first full seeding, going stale or crossed, and
-  recovering are logged.
+- **Live loop** (stdout, so journald): the status line names each feed
+  holding the strategy in `waiting_for_feeds`. The log records when feed
+  requirements are first met, when feeds go stale or required books cross,
+  and when they recover.
 
 ## What does not make a feed invalid
 

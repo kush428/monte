@@ -34,6 +34,11 @@ pub(crate) struct FeedIndices {
     /// book data in an engine a cycle ran against, in `own` order. A feed
     /// never stops having shown it, so a noted feed stays noted.
     shown_book_data: Box<[bool]>,
+    /// Optional books still waiting for their first frame.
+    waiting: Vec<usize>,
+    /// First frames since the last strategy cycle, including those seen
+    /// while handling an order event.
+    first_books: Vec<InstrumentId>,
     shared: Option<(u64, Box<[Option<FeedIndex>]>)>,
 }
 
@@ -58,12 +63,17 @@ impl FeedIndices {
     /// `own`'s feeds, each needing its book when `requires_book` says so of
     /// its instrument.
     pub(crate) fn new(own: &MarketDataEngine, requires_book: impl Fn(&InstrumentId) -> bool) -> Self {
+        let requires_book: Box<[bool]> = own
+            .feeds
+            .indices()
+            .map(|index| requires_book(own.feeds.at(index).instrument()))
+            .collect();
         Self {
             own_engine: own.id(),
             own: own.feeds.indices().map(Some).collect(),
-            requires_book: (own.feeds.indices())
-                .map(|index| requires_book(own.feeds.at(index).instrument()))
-                .collect(),
+            waiting: (0..requires_book.len()).filter(|&i| !requires_book[i]).collect(),
+            first_books: Vec::new(),
+            requires_book,
             shown_book_data: own.feeds.indices().map(|_| false).collect(),
             shared: None,
         }
@@ -118,14 +128,22 @@ impl FeedIndices {
     /// an empty snapshot.
     pub(crate) fn note_book_data(&mut self, market_data: &MarketDataEngine) {
         let indices = indices_in(self.own_engine, &self.own, &self.shared, market_data);
-        for ((shown, &requires_book), index) in
-            (self.shown_book_data.iter_mut()).zip(&self.requires_book).zip(indices)
-        {
-            if !requires_book && !*shown {
-                *shown = index
-                    .is_some_and(|index| market_data.feeds.at(index).has_received_book_data());
+        self.waiting.retain(|&i| {
+            let Some(index) = indices[i] else {
+                return true;
+            };
+            let feed = market_data.feeds.at(index);
+            if !feed.has_received_book_data() {
+                return true;
             }
-        }
+            self.shown_book_data[i] = true;
+            self.first_books.push(feed.instrument().clone());
+            false
+        });
+    }
+
+    pub(crate) fn take_first_books(&mut self) -> Vec<InstrumentId> {
+        std::mem::take(&mut self.first_books)
     }
 
     /// Map this strategy's feeds into `shared`, unless they already are.
@@ -154,6 +172,11 @@ impl FeedIndices {
 }
 
 impl StrategyEngine {
+    /// Whether an unseeded or crossed book holds this strategy.
+    pub fn feed_requires_book(&self, instrument: &InstrumentId) -> bool {
+        self.feed_indices.requires_book_of(&self.market_data, instrument)
+    }
+
     /// An empty book for each instrument an Actor quotes that has none in
     /// `books`, because its book has no levels, when the strategy does not
     /// need that book and its feed has shown book data. Its Actors then run

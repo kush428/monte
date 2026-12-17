@@ -5638,20 +5638,15 @@ fn an_actor_waits_for_the_first_frame_of_a_book_the_strategy_does_not_need() {
         }
         assert!(unseen.order_requests.is_empty(), "no frame of the traded book yet");
 
-        runner
+        // The first frame must wake the Actor even if the reference stays quiet.
+        let seen_empty = runner
             .engine
-            .market_data
-            .on_book_snapshot(BookSnapshot::new(
+            .on_market_data_packet(MarketDataPacket::book_snapshot(BookSnapshot::new(
                 3,
                 "KURU1.MONUSDC",
                 Vec::<FeedBookLevel>::new(),
                 Vec::<FeedBookLevel>::new(),
-            ));
-        let seen_empty = runner
-            .on_book_update(
-                "REF.MONUSDC",
-                BookUpdate::new(4, Side::Sell, 100.5, 0.0, 10_000.0),
-            )
+            )))
             .unwrap();
 
         if requires_book {
@@ -5777,17 +5772,7 @@ fn a_shared_cycle_quotes_an_empty_book_the_strategy_does_not_need() {
         Vec::<FeedBookLevel>::new(),
         Vec::<FeedBookLevel>::new(),
     ));
-    let MarketDataEngineCycle::Book {
-        signal_notifications,
-        ..
-    } = shared.on_book_update(
-        "REF.MONUSDC",
-        BookUpdate::new(4, Side::Sell, 100.5, 0.0, 10_000.0),
-    )
-    else {
-        panic!("expected a book cycle");
-    };
-    let seen_empty = shared_cycle(&mut engine, 4, &signal_notifications, &shared);
+    let seen_empty = shared_cycle(&mut engine, 3, &[], &shared);
 
     assert_eq!(
         submits(&seen_empty.order_requests),
