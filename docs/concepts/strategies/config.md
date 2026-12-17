@@ -235,7 +235,8 @@ Set `false` for a book the Strategy can quote without:
 
 - its own venue's book when it is the only maker there, which is empty
   before its first quote and again whenever it cancels them all;
-- a reference book its Signals fall back from when it has none.
+- a reference book its Signals fall back from when it has none or it is
+  crossed, such as consolidated equity quotes.
 
 ```json
 "feed_settings": {

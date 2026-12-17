@@ -351,8 +351,9 @@ Some books a strategy can quote without:
   such a book as snapshots with no levels leaves the feed unseeded (see
   [Not yet seeded](#not-yet-seeded)), so holding the strategy for it would
   stop it for good: the quotes that would seed the book never go out.
-- **A reference book its Signals fall back from** when it has none, such as an
-  equity feed outside trading hours.
+- **A reference book its Signals fall back from** when it has none or it is
+  crossed, such as consolidated equity quotes: empty outside trading hours,
+  and crossed for a few milliseconds at times.
 
 `requires_book: false` in the strategy's
 [feed settings](../concepts/strategies/config.md#feed-settings) says so. For
