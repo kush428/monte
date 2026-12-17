@@ -66,6 +66,10 @@ const HEARTBEAT_PERIOD: Duration = Duration::from_secs(20);
 /// Exit if no WebSocket frame arrives within 3x [`HEARTBEAT_PERIOD`] so the
 /// supervisor restarts a half-open connection.
 const SILENCE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+/// Exit if no data message (text or binary) arrives for this long. A
+/// connection can keep answering our pings after its streams stop, and
+/// [`SILENCE_LIMIT`] counts those pongs, so it never fires on one.
+const DATA_SILENCE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 120 });
 
 pub(crate) mod book_sync;
 mod config;
@@ -253,6 +257,7 @@ impl CategoryApp {
 
         let stop_at = self.run_seconds.map(|duration| Instant::now() + duration);
         let mut last_message = Instant::now();
+        let mut last_data = last_message;
         let mut heartbeat =
             tokio::time::interval_at(Instant::now() + HEARTBEAT_PERIOD, HEARTBEAT_PERIOD);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -275,6 +280,13 @@ impl CategoryApp {
                             "Binance {} websocket silent for {:?}",
                             self.category.as_str(),
                             last_message.elapsed()
+                        );
+                    }
+                    if last_data.elapsed() > DATA_SILENCE_LIMIT {
+                        bail!(
+                            "Binance {} websocket sent no data for {:?}",
+                            self.category.as_str(),
+                            last_data.elapsed()
                         );
                     }
                     self.close_expired_writers(now_timestamp_ns()?)?;
@@ -321,6 +333,7 @@ impl CategoryApp {
                         last_message = Instant::now();
                         match message.context("Binance websocket error")? {
                             Message::Text(text) => {
+                                last_data = last_message;
                                 if self.spot_sbe {
                                     self.handle_sbe_text(&text)?;
                                 } else {
@@ -328,6 +341,7 @@ impl CategoryApp {
                                 }
                             }
                             Message::Binary(bytes) => {
+                                last_data = last_message;
                                 if self.spot_sbe {
                                     self.handle_sbe(&bytes, received_timestamp_ns)?;
                                 } else {
@@ -876,7 +890,10 @@ impl MarketRuntime {
     /// `@depth@0ms` / `@bookTicker` overlays are preserved and `raw_book` is not
     /// redundantly rebuilt.
     fn append_minute_image(&mut self, event: BinanceEvent, live_received_ns: i64) -> Result<()> {
-        let updates = self.book_state.minute_image_live();
+        let updates = self.book_state.minute_image_live(
+            monte_core::Timestamp::try_from(live_received_ns).unwrap_or(0),
+            self.live.instrument_id().clone(),
+        );
         let sequence_number = self.live.add(
             live_received_ns,
             live_received_ns,
