@@ -250,7 +250,7 @@ impl CategoryApp {
         // Editing the recorded instruments file adds its new instruments.
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections(self.run_seconds, self, refresh, steps).await
+        record_connections("okx", self.run_seconds, self, refresh, steps).await
     }
 
     /// Connect every lane, and subscribe every market recorded, hot-added
@@ -539,19 +539,11 @@ impl CategoryApp {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url {
-            tracing::error!(
-                event = "market_data.config.restart_required",
-                venue = "okx",
-                "OKX websocket URL changed; restart required to apply connection settings"
-            );
+            crate::events::restart_required("okx", "websocket URL");
             return Ok(());
         }
         if new_config.book_channel != self.book_channel {
-            tracing::error!(
-                event = "market_data.config.restart_required",
-                venue = "okx",
-                "OKX book channel changed; restart required to apply subscription settings"
-            );
+            crate::events::restart_required("okx", "book channel");
             return Ok(());
         }
 
@@ -570,12 +562,7 @@ impl CategoryApp {
         for market in new_markets {
             self.subscribe_market(fast_ws, deep_ws.as_deref_mut(), &market)
                 .await?;
-            tracing::info!(event = "market_data.market.added",
-                    venue = "okx",
-                    category = self.category.as_str(),
-                    symbol = %market.inst_id, "hot-added OKX {} market {}",
-                self.category.as_str(),
-                market.inst_id);
+            crate::events::market_added("okx", Some(self.category.as_str()), &market.inst_id);
         }
         Ok(())
     }
@@ -778,12 +765,16 @@ impl CategoryApp {
                                     self.category.as_str()
                                 );
                             }
-                            tracing::warn!(event = "market_data.book.gap",
-                                    venue = "okx",
-                                    category = self.category.as_str(),
-                                    symbol = %inst_id, "OKX {} {inst_id} {channel} sequence gap ({}/{MAX_CONSECUTIVE_GAPS}): expected prevSeqId={expected}, got {got}; unseeding and resubscribing",
-                                self.category.as_str(),
-                                market.consecutive_gaps);
+                            crate::events::BookGap {
+                                venue: "okx",
+                                category: Some(self.category.as_str()),
+                                symbol: &inst_id,
+                                channel: Some(channel),
+                                expected: Some(expected),
+                                got: Some(got),
+                                gaps_in_a_row: Some(market.consecutive_gaps),
+                            }
+                            .log();
                             if !self.resubscribe_books.contains(&inst_id) {
                                 self.resubscribe_books.push(inst_id.clone());
                             }
@@ -825,12 +816,16 @@ impl CategoryApp {
                                         self.category.as_str()
                                     );
                                 }
-                                tracing::warn!(event = "market_data.book.gap",
-                                        venue = "okx",
-                                        category = self.category.as_str(),
-                                        symbol = %inst_id, "OKX {} {inst_id} {channel} sequence gap ({}/{MAX_CONSECUTIVE_GAPS}): expected prevSeqId={expected}, got {got}; unseeding and resubscribing",
-                                    self.category.as_str(),
-                                    market.consecutive_gaps);
+                                crate::events::BookGap {
+                                    venue: "okx",
+                                    category: Some(self.category.as_str()),
+                                    symbol: &inst_id,
+                                    channel: Some(channel),
+                                    expected: Some(expected),
+                                    got: Some(got),
+                                    gaps_in_a_row: Some(market.consecutive_gaps),
+                                }
+                                .log();
                                 if !self.resubscribe_books.contains(&inst_id) {
                                     self.resubscribe_books.push(inst_id.clone());
                                 }

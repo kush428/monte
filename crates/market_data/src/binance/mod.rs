@@ -255,7 +255,14 @@ impl CategoryApp {
         // Editing the recorded instruments file adds its new markets.
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections(self.run_seconds, self, (snapshot_results, refresh), steps).await
+        record_connections(
+            "binance",
+            self.run_seconds,
+            self,
+            (snapshot_results, refresh),
+            steps,
+        )
+        .await
     }
 
     /// Connect to every recorded market's streams, hot-added ones included.
@@ -409,11 +416,7 @@ impl CategoryApp {
             || new_fast_depth != self.usdm_fast_depth
             || new_config.uses_sbe(self.category) != self.spot_sbe
         {
-            tracing::error!(
-                event = "market_data.config.restart_required",
-                venue = "binance",
-                "Binance websocket or depth settings changed; restart required to apply connection settings"
-            );
+            crate::events::restart_required("binance", "websocket or depth settings");
             return Ok(());
         }
 
@@ -432,12 +435,7 @@ impl CategoryApp {
         self.ws_url = new_config.ws_url_for(self.category, self.markets.keys())?;
         for market in new_markets {
             self.subscribe_market(ws, &market).await?;
-            tracing::info!(event = "market_data.market.added",
-                    venue = "binance",
-                    category = self.category.as_str(),
-                    symbol = %market.symbol, "hot-added Binance {} market {}",
-                self.category.as_str(),
-                market.symbol);
+            crate::events::market_added("binance", Some(self.category.as_str()), &market.symbol);
         }
         Ok(())
     }

@@ -155,7 +155,7 @@ impl CategoryApp {
     async fn run_loop(&mut self) -> Result<()> {
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections(self.run_seconds, self, refresh, steps).await
+        record_connections("bitget", self.run_seconds, self, refresh, steps).await
     }
 
     /// Connect, and subscribe every market recorded, hot-added ones included.

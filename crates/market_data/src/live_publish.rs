@@ -49,8 +49,10 @@ impl BestEffortNatsPublisher {
         let addr = match nats_addr_from_url(&url) {
             Ok(addr) => addr,
             Err(error) => {
-                tracing::error!(event = "market_data.publish.disabled", error = %error, "live market-data NATS disabled: invalid address {}: {error}",
-                    crate::nats_auth::redact_nats_url(&url));
+                crate::events::publish_disabled(format_args!(
+                    "invalid address {}: {error}",
+                    crate::nats_auth::redact_nats_url(&url)
+                ));
                 return None;
             }
         };
@@ -158,7 +160,7 @@ impl BestEffortNatsPublisher {
         let body = match EnvelopeBody::encode_with_books(header, &fields, updates, books) {
             Ok(body) => body,
             Err(error) => {
-                tracing::error!(event = "market_data.publish.serialize_failed", error = %error, "failed to serialize live market-data envelope: {error}");
+                crate::events::publish_serialize_failed(&error);
                 return;
             }
         };

@@ -353,7 +353,7 @@ impl MarketRuntime {
     async fn run(&mut self, run_seconds: Option<Duration>) -> Result<()> {
         let name = self.definition.market_name.clone();
         let steps = (Self::connect_in_turn, Self::record, Self::forget_book);
-        record_connections_with(run_seconds, self, (), steps)
+        record_connections_with("extended", run_seconds, self, (), steps)
             .await
             .with_context(|| format!("Extended {name} recording ended"))
     }

@@ -159,7 +159,14 @@ impl App {
         let mut request_tick = interval(WS_REQUEST_INTERVAL);
         request_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections(self.run_seconds, self, (refresh, request_tick), steps).await
+        record_connections(
+            "lighter",
+            self.run_seconds,
+            self,
+            (refresh, request_tick),
+            steps,
+        )
+        .await
     }
 
     /// Connect only: `record` sends the subscriptions, paced.
@@ -315,11 +322,7 @@ impl App {
         outbound: &mut VecDeque<OutboundRequest>,
     ) -> Result<()> {
         if new_config.ws_url != self.ws_url {
-            tracing::error!(
-                event = "market_data.config.restart_required",
-                venue = "lighter",
-                "Lighter websocket URL changed; restart required to apply connection settings"
-            );
+            crate::events::restart_required("lighter", "websocket URL");
             return Ok(());
         }
 
@@ -336,8 +339,7 @@ impl App {
         Self::queue_subscriptions(outbound, &added);
         for market in new_markets {
             self.add_market(&new_config, market.clone())?;
-            tracing::info!(event = "market_data.market.added", venue = "lighter", symbol = %market.symbol, "hot-added Lighter market {} index {}",
-                market.symbol, market.market_index);
+            crate::events::market_added("lighter", None, &market.symbol);
         }
         Ok(())
     }
@@ -533,13 +535,16 @@ impl App {
                             market.consecutive_gaps,
                         );
                     }
-                    tracing::warn!(event = "market_data.book.gap",
-                            venue = "lighter",
-                            symbol = %market.config.symbol, "Lighter {} (market {}) order_book sequence gap ({}/{}): expected begin_nonce={expected_begin_nonce}, got begin_nonce={got_begin_nonce:?} (nonce={source_sequence:?}); resubscribing",
-                        market.config.symbol,
-                        market_index,
-                        market.consecutive_gaps,
-                        MAX_CONSECUTIVE_GAPS,);
+                    crate::events::BookGap {
+                        venue: "lighter",
+                        category: None,
+                        symbol: &market.config.symbol,
+                        channel: None,
+                        expected: Some(expected_begin_nonce),
+                        got: got_begin_nonce,
+                        gaps_in_a_row: Some(market.consecutive_gaps),
+                    }
+                    .log();
                     market.last_nonce = None;
                     market.book_merger.reset();
                     // Emit an empty snapshot marker so live and replay consumers

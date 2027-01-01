@@ -294,11 +294,7 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url || new_config.book_depth != self.book_depth {
-            tracing::error!(
-                event = "market_data.config.restart_required",
-                venue = "kraken",
-                "Kraken websocket or depth settings changed; restart required to apply them"
-            );
+            crate::events::restart_required("kraken", "websocket or depth settings");
             return Ok(());
         }
         let new_markets = new_config
@@ -310,7 +306,7 @@ impl App {
             let pair = market.pair.clone();
             self.add_market(market)?;
             self.subscribe(ws, std::slice::from_ref(&pair)).await?;
-            tracing::info!(event = "market_data.market.added", venue = "kraken", symbol = %pair, "hot-added Kraken pair {pair}");
+            crate::events::market_added("kraken", None, &pair);
         }
         Ok(())
     }
@@ -579,8 +575,7 @@ impl App {
                 market.consecutive_mismatches
             );
         }
-        tracing::warn!(event = "market_data.book.checksum_mismatch", venue = "kraken", symbol = %symbol, "{VENUE} {symbol} book checksum {checksum} does not match Kraken's {expected}; \
-             unseeding and resubscribing for a new snapshot");
+        crate::events::book_checksum_mismatch("kraken", &symbol, expected, checksum);
         resubscribe.push(symbol);
         Ok(())
     }

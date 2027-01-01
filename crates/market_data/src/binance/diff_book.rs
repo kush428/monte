@@ -287,12 +287,16 @@ impl CategoryApp {
             DiffOutcome::Skip => false,
             DiffOutcome::Buffered { request_snapshot } => request_snapshot,
             DiffOutcome::Gap { request_snapshot } => {
-                tracing::warn!(event = "market_data.book.gap",
-                        venue = "binance",
-                        category = category.as_str(),
-                        symbol = %symbol, "{VENUE} {} {symbol} lost a book diff before U={first_update_id}; \
-                     clearing the book until a snapshot bridges it",
-                    category.as_str());
+                crate::events::BookGap {
+                    venue: "binance",
+                    category: Some(category.as_str()),
+                    symbol: &symbol,
+                    channel: None,
+                    expected: None,
+                    got: Some(first_update_id),
+                    gaps_in_a_row: None,
+                }
+                .log();
                 diff_book.fast_depth.reset();
                 diff_book.next_image_ns = None;
                 diff_book.last_book_received_ns = None;

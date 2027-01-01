@@ -1341,6 +1341,7 @@ fn fast_path_and_fallback_routing_handle_canonical_and_reordered_frames() {
 
 /// If the Exchange socket connects and immediately fails with a venue error,
 /// reconnect backoff must escalate rather than resetting to the initial delay.
+/// Each loss and recovery is logged, but not the first connection.
 #[test]
 fn exchange_backoff_escalates_on_immediate_post_connect_errors() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1413,7 +1414,22 @@ fn exchange_backoff_escalates_on_immediate_post_connect_errors() {
             ("COINBASE_EXCHANGE_WS_URL", Some(exchange_url.as_str())),
         ],
         |root| {
+            let recording = crate::events::recording::Recording::start();
             record_one_snapshot(&runtime, root);
+            let events = recording.take();
+            let logged: Vec<_> = events
+                .iter()
+                .filter(|event| {
+                    event
+                        .get("connection")
+                        .is_some_and(|name| name == "exchange")
+                })
+                .map(|event| &*event["event"])
+                .collect();
+            let outage = ["market_data.feed.dropped", "market_data.feed.restored"];
+            // The venue drops its last connection as the test ends, which the
+            // recorder may see, and log, before it stops.
+            assert_eq!(logged[..4.min(logged.len())], [outage, outage].concat());
             let gaps = gaps_rx.blocking_recv().unwrap();
             assert_eq!(gaps.len(), 2, "{gaps:?}");
             // Initial test delay is 50 ms; second immediate post-connect error
