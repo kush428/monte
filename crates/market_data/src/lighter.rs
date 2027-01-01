@@ -315,7 +315,9 @@ impl App {
         outbound: &mut VecDeque<OutboundRequest>,
     ) -> Result<()> {
         if new_config.ws_url != self.ws_url {
-            eprintln!(
+            tracing::error!(
+                event = "market_data.config.restart_required",
+                venue = "lighter",
                 "Lighter websocket URL changed; restart required to apply connection settings"
             );
             return Ok(());
@@ -334,10 +336,8 @@ impl App {
         Self::queue_subscriptions(outbound, &added);
         for market in new_markets {
             self.add_market(&new_config, market.clone())?;
-            eprintln!(
-                "hot-added Lighter market {} index {}",
-                market.symbol, market.market_index
-            );
+            tracing::info!(event = "market_data.market.added", venue = "lighter", symbol = %market.symbol, "hot-added Lighter market {} index {}",
+                market.symbol, market.market_index);
         }
         Ok(())
     }
@@ -533,13 +533,13 @@ impl App {
                             market.consecutive_gaps,
                         );
                     }
-                    eprintln!(
-                        "Lighter {} (market {}) order_book sequence gap ({}/{}): expected begin_nonce={expected_begin_nonce}, got begin_nonce={got_begin_nonce:?} (nonce={source_sequence:?}); resubscribing",
+                    tracing::warn!(event = "market_data.book.gap",
+                            venue = "lighter",
+                            symbol = %market.config.symbol, "Lighter {} (market {}) order_book sequence gap ({}/{}): expected begin_nonce={expected_begin_nonce}, got begin_nonce={got_begin_nonce:?} (nonce={source_sequence:?}); resubscribing",
                         market.config.symbol,
                         market_index,
                         market.consecutive_gaps,
-                        MAX_CONSECUTIVE_GAPS,
-                    );
+                        MAX_CONSECUTIVE_GAPS,);
                     market.last_nonce = None;
                     market.book_merger.reset();
                     // Emit an empty snapshot marker so live and replay consumers

@@ -539,11 +539,19 @@ impl CategoryApp {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url {
-            eprintln!("OKX websocket URL changed; restart required to apply connection settings");
+            tracing::error!(
+                event = "market_data.config.restart_required",
+                venue = "okx",
+                "OKX websocket URL changed; restart required to apply connection settings"
+            );
             return Ok(());
         }
         if new_config.book_channel != self.book_channel {
-            eprintln!("OKX book channel changed; restart required to apply subscription settings");
+            tracing::error!(
+                event = "market_data.config.restart_required",
+                venue = "okx",
+                "OKX book channel changed; restart required to apply subscription settings"
+            );
             return Ok(());
         }
 
@@ -562,11 +570,12 @@ impl CategoryApp {
         for market in new_markets {
             self.subscribe_market(fast_ws, deep_ws.as_deref_mut(), &market)
                 .await?;
-            eprintln!(
-                "hot-added OKX {} market {}",
+            tracing::info!(event = "market_data.market.added",
+                    venue = "okx",
+                    category = self.category.as_str(),
+                    symbol = %market.inst_id, "hot-added OKX {} market {}",
                 self.category.as_str(),
-                market.inst_id
-            );
+                market.inst_id);
         }
         Ok(())
     }
@@ -769,11 +778,12 @@ impl CategoryApp {
                                     self.category.as_str()
                                 );
                             }
-                            eprintln!(
-                                "OKX {} {inst_id} {channel} sequence gap ({}/{MAX_CONSECUTIVE_GAPS}): expected prevSeqId={expected}, got {got}; unseeding and resubscribing",
+                            tracing::warn!(event = "market_data.book.gap",
+                                    venue = "okx",
+                                    category = self.category.as_str(),
+                                    symbol = %inst_id, "OKX {} {inst_id} {channel} sequence gap ({}/{MAX_CONSECUTIVE_GAPS}): expected prevSeqId={expected}, got {got}; unseeding and resubscribing",
                                 self.category.as_str(),
-                                market.consecutive_gaps
-                            );
+                                market.consecutive_gaps);
                             if !self.resubscribe_books.contains(&inst_id) {
                                 self.resubscribe_books.push(inst_id.clone());
                             }
@@ -815,11 +825,12 @@ impl CategoryApp {
                                         self.category.as_str()
                                     );
                                 }
-                                eprintln!(
-                                    "OKX {} {inst_id} {channel} sequence gap ({}/{MAX_CONSECUTIVE_GAPS}): expected prevSeqId={expected}, got {got}; unseeding and resubscribing",
+                                tracing::warn!(event = "market_data.book.gap",
+                                        venue = "okx",
+                                        category = self.category.as_str(),
+                                        symbol = %inst_id, "OKX {} {inst_id} {channel} sequence gap ({}/{MAX_CONSECUTIVE_GAPS}): expected prevSeqId={expected}, got {got}; unseeding and resubscribing",
                                     self.category.as_str(),
-                                    market.consecutive_gaps
-                                );
+                                    market.consecutive_gaps);
                                 if !self.resubscribe_books.contains(&inst_id) {
                                     self.resubscribe_books.push(inst_id.clone());
                                 }

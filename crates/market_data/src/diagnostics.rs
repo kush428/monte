@@ -241,7 +241,10 @@ pub fn spool_diagnostic_summary<K: std::fmt::Display>(
         return;
     }
     if let Err(error) = write_diagnostic_event(&spool_root, exchange, kind, summary) {
-        eprintln!("failed to spool {exchange} {kind} diagnostic: {error:#}");
+        tracing::error!(event = "market_data.diagnostic.spool_failed",
+                venue = %exchange,
+                kind = %kind,
+                error = format_args!("{error:#}"), "failed to spool {exchange} {kind} diagnostic: {error:#}");
     }
 }
 

@@ -409,7 +409,9 @@ impl CategoryApp {
             || new_fast_depth != self.usdm_fast_depth
             || new_config.uses_sbe(self.category) != self.spot_sbe
         {
-            eprintln!(
+            tracing::error!(
+                event = "market_data.config.restart_required",
+                venue = "binance",
                 "Binance websocket or depth settings changed; restart required to apply connection settings"
             );
             return Ok(());
@@ -430,11 +432,12 @@ impl CategoryApp {
         self.ws_url = new_config.ws_url_for(self.category, self.markets.keys())?;
         for market in new_markets {
             self.subscribe_market(ws, &market).await?;
-            eprintln!(
-                "hot-added Binance {} market {}",
+            tracing::info!(event = "market_data.market.added",
+                    venue = "binance",
+                    category = self.category.as_str(),
+                    symbol = %market.symbol, "hot-added Binance {} market {}",
                 self.category.as_str(),
-                market.symbol
-            );
+                market.symbol);
         }
         Ok(())
     }

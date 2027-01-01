@@ -500,7 +500,9 @@ impl CategoryApp {
             || new_config.sbe_ws_url_for(self.category) != self.sbe_ws_url
             || new_config.orderbook_depths != self.orderbook_depths
         {
-            eprintln!(
+            tracing::error!(
+                event = "market_data.config.restart_required",
+                venue = "bybit",
                 "Bybit websocket or orderbook settings changed; restart required to apply connection settings"
             );
             return Ok(());
@@ -521,11 +523,12 @@ impl CategoryApp {
         for market in new_markets {
             self.subscribe_market(fast_ws, deep_ws.as_deref_mut(), &market)
                 .await?;
-            eprintln!(
-                "hot-added Bybit {} market {}",
+            tracing::info!(event = "market_data.market.added",
+                    venue = "bybit",
+                    category = self.category.as_str(),
+                    symbol = %market.symbol, "hot-added Bybit {} market {}",
                 self.category.as_str(),
-                market.symbol
-            );
+                market.symbol);
         }
         Ok(())
     }
@@ -864,12 +867,13 @@ impl CategoryApp {
             asks,
         })?;
         if applied.lost_delta {
-            eprintln!(
-                "{VENUE} {} {symbol} lost an orderbook.{depth} delta before u={}; \
+            tracing::warn!(event = "market_data.book.gap",
+                    venue = "bybit",
+                    category = self.category.as_str(),
+                    symbol = %symbol, "{VENUE} {} {symbol} lost an orderbook.{depth} delta before u={}; \
                  dropping that depth until a new venue snapshot",
                 self.category.as_str(),
-                update_id.unwrap_or_default()
-            );
+                update_id.unwrap_or_default());
             match lane {
                 WsLane::Fast(_) => self.fast_resubscribe.push(resubscribe_topic),
                 WsLane::Deep => self.deep_resubscribe.push(resubscribe_topic),

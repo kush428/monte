@@ -121,7 +121,9 @@ impl ExchangeState {
         if let Self::Connected(conn) = self
             && conn.last_message.elapsed() > DEFAULT_SILENCE_LIMIT
         {
-            eprintln!(
+            tracing::warn!(
+                event = "market_data.feed.dropped",
+                venue = "coinbase",
                 "Coinbase Exchange websocket silent for {}s; reconnecting",
                 DEFAULT_SILENCE_LIMIT.as_secs()
             );
@@ -333,7 +335,12 @@ impl App {
                 )
                 .await
                 {
-                    eprintln!("Coinbase Exchange websocket disconnected ({err:#}); reconnecting");
+                    tracing::warn!(
+                        event = "market_data.feed.dropped",
+                        venue = "coinbase",
+                        error = format_args!("{err:#}"),
+                        "Coinbase Exchange websocket disconnected ({err:#}); reconnecting"
+                    );
                     *exchange = ExchangeState::reconnecting_after(conn);
                 }
             }
@@ -376,7 +383,10 @@ impl App {
                             && let Err(err) =
                                 subscribe_exchange_product_ids(&mut exchange_ws, &missing).await
                         {
-                            eprintln!(
+                            tracing::warn!(
+                                event = "market_data.feed.reconnect_failed",
+                                venue = "coinbase",
+                                error = format_args!("{err:#}"),
                                 "Coinbase Exchange subscribe for hot-added markets failed ({err:#}); retrying in {backoff:?}"
                             );
                             *exchange = ExchangeState::reconnecting_with(backoff);
@@ -389,15 +399,18 @@ impl App {
                         }
                     }
                     Ok(Err(err)) => {
-                        eprintln!(
+                        tracing::warn!(
+                            event = "market_data.feed.reconnect_failed",
+                            venue = "coinbase",
+                            error = format_args!("{err:#}"),
                             "Coinbase Exchange websocket reconnect failed ({err:#}); retrying in {backoff:?}"
                         );
                         *exchange = ExchangeState::reconnecting_with(backoff);
                     }
                     Err(err) => {
-                        eprintln!(
-                            "Coinbase Exchange reconnect task failed ({err}); retrying in {backoff:?}"
-                        );
+                        tracing::warn!(event = "market_data.feed.reconnect_failed",
+                                venue = "coinbase",
+                                error = %err, "Coinbase Exchange reconnect task failed ({err}); retrying in {backoff:?}");
                         *exchange = ExchangeState::reconnecting_with(backoff);
                     }
                 }
@@ -445,7 +458,9 @@ impl App {
         if new_config.ws_url != self.config.ws_url
             || new_config.exchange_ws_url != self.config.exchange_ws_url
         {
-            eprintln!(
+            tracing::error!(
+                event = "market_data.config.restart_required",
+                venue = "coinbase",
                 "Coinbase websocket URL changed; restart required to apply connection settings"
             );
             return Ok(());
@@ -472,14 +487,19 @@ impl App {
                 && let Err(err) =
                     subscribe_exchange_product_ids(&mut conn.ws, &new_product_ids).await
             {
-                eprintln!(
+                tracing::warn!(
+                    event = "market_data.feed.dropped",
+                    venue = "coinbase",
+                    error = format_args!("{err:#}"),
                     "Coinbase Exchange websocket subscribe failed on hot-reload ({err:#}); reconnecting"
                 );
                 *exchange = ExchangeState::reconnecting_after(conn);
             }
             subscribe_l2_product_ids(ws, &new_product_ids).await?;
             for product_id in new_product_ids {
-                eprintln!("hot-added Coinbase market {product_id}");
+                tracing::info!(event = "market_data.market.added",
+                        venue = "coinbase",
+                        symbol = %product_id, "hot-added Coinbase market {product_id}");
             }
         }
         self.config = new_config;

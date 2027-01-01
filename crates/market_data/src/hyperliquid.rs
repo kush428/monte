@@ -228,7 +228,9 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.config.ws_url {
-            eprintln!(
+            tracing::error!(
+                event = "market_data.config.restart_required",
+                venue = "hyperliquid",
                 "Hyperliquid websocket URL changed; restart required to apply connection settings"
             );
             return Ok(());
@@ -246,7 +248,10 @@ impl App {
         }
         for market in new_markets {
             self.subscribe_market(ws, &market).await?;
-            eprintln!("hot-added Hyperliquid market {}", market.coin);
+            tracing::info!(event = "market_data.market.added",
+                    venue = "hyperliquid",
+                    symbol = %market.coin, "hot-added Hyperliquid market {}",
+                market.coin);
         }
         self.config = new_config;
         Ok(())

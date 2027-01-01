@@ -124,12 +124,10 @@ pub(super) fn report_unexpected_fallback(envelope: &WireEnvelope<Vec<WireUpdate>
     };
     let at = rejected_at(payload);
     let context = &payload[at.saturating_sub(80)..(at + 80).min(payload.len())];
-    eprintln!(
-        "{feed}: live envelope left the hand-read fast path at byte {at} of {}, so serde \
+    tracing::warn!(event = "market_data.envelope.slow_parse", feed = %feed, "{feed}: live envelope left the hand-read fast path at byte {at} of {}, so serde \
          parsed it, several times slower ({unreported} more since the last report): ...{}...",
         payload.len(),
-        String::from_utf8_lossy(context)
-    );
+        String::from_utf8_lossy(context));
 }
 
 pub(super) const FALLBACK_REPORT_INTERVAL: Duration = Duration::from_secs(60);

@@ -535,7 +535,11 @@ impl Reconnects {
         }
         self.in_a_row += 1;
         let in_a_row = self.in_a_row;
-        eprintln!("{error:#}; reconnecting in {delay:?} ({in_a_row}/{limit})");
+        tracing::warn!(
+            event = "market_data.feed.dropped",
+            error = format_args!("{error:#}"),
+            "{error:#}; reconnecting in {delay:?} ({in_a_row}/{limit})"
+        );
         Ok(delay)
     }
 }
