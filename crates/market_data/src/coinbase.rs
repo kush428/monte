@@ -129,13 +129,19 @@ impl ExchangeState {
         Self::reconnecting_with(delay)
     }
 
-    /// An attempt to replace a lost connection failed: log it, and wait `delay`.
-    fn reconnect_failed(delay: Duration, cause: &dyn Display) -> Self {
+    /// An attempt to connect failed: log it, and wait `delay`. The `first` one
+    /// since the recorder started begins an outage, so that every outage starts
+    /// with a `dropped` and ends with a `restored`.
+    fn connect_failed(first: bool, delay: Duration, cause: &dyn Display) -> Self {
         let retry = Retry {
             delay,
             attempt: None,
         };
-        EXCHANGE_CONNECTION.reconnect_failed(cause, retry);
+        if first {
+            EXCHANGE_CONNECTION.dropped(cause, retry);
+        } else {
+            EXCHANGE_CONNECTION.reconnect_failed(cause, retry);
+        }
         Self::reconnecting_with(delay)
     }
 
@@ -169,8 +175,9 @@ struct App {
     min_event_timestamp_ns: i64,
     publisher: BestEffortNatsPublisher,
     publisher_session_id: String,
-    /// Whether the Exchange connection has been open, so a new one replaces it.
-    exchange_opened: bool,
+    /// Whether an attempt to open the Exchange connection has ended, well or
+    /// not. Any later attempt is to end an outage already logged.
+    exchange_attempted: bool,
 }
 
 impl App {
@@ -216,7 +223,7 @@ impl App {
             min_event_timestamp_ns,
             publisher,
             publisher_session_id,
-            exchange_opened: false,
+            exchange_attempted: false,
         })
     }
 
@@ -394,6 +401,7 @@ impl App {
                 else {
                     unreachable!();
                 };
+                let first = !std::mem::replace(&mut self.exchange_attempted, true);
                 match connect_result {
                     Ok(Ok((mut exchange_ws, exchange_clock))) => {
                         let missing: Vec<String> = self
@@ -405,12 +413,13 @@ impl App {
                             && let Err(err) =
                                 subscribe_exchange_product_ids(&mut exchange_ws, &missing).await
                         {
-                            *exchange = ExchangeState::reconnect_failed(
+                            *exchange = ExchangeState::connect_failed(
+                                first,
                                 backoff,
                                 &err.context("failed to subscribe the markets added since"),
                             );
                         } else {
-                            if std::mem::replace(&mut self.exchange_opened, true) {
+                            if !first {
                                 EXCHANGE_CONNECTION.restored();
                             }
                             *exchange = ExchangeState::Connected(ExchangeConnection::new(
@@ -421,10 +430,10 @@ impl App {
                         }
                     }
                     Ok(Err(err)) => {
-                        *exchange = ExchangeState::reconnect_failed(backoff, &err);
+                        *exchange = ExchangeState::connect_failed(first, backoff, &err);
                     }
                     Err(err) => {
-                        *exchange = ExchangeState::reconnect_failed(backoff, &err);
+                        *exchange = ExchangeState::connect_failed(first, backoff, &err);
                     }
                 }
             }

@@ -521,6 +521,10 @@ wording can change:
   market has its own connections. They have a `category`, such as `spot`,
   except on Coinbase, Extended, Hyperliquid and Lighter, which do not connect
   once per category.
+- **Coinbase can start with an outage.** Its `exchange` connection keeps trying
+  if it cannot open at startup. The first failure is logged as
+  `market_data.feed.dropped`, so each outage still starts with one. Every
+  other connection event follows a connection that was open.
 - **Kalshi's gaps have no `symbol`.** It numbers a whole connection, so a gap
   costs every book on it. They are logged at most once a minute; `unreported`
   counts the others since the last one. A restart of its numbering, logged as
