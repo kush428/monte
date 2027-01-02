@@ -107,6 +107,11 @@ async fn run(futures: bool) -> Result<()> {
     result.and(flush_result).and(close_result)
 }
 
+/// The `venue` of a log event: the name its recorder was started with.
+fn log_venue(futures: bool) -> &'static str {
+    if futures { "kraken_futures" } else { "kraken" }
+}
+
 struct App {
     futures: bool,
     ws_url: String,
@@ -296,7 +301,7 @@ impl App {
     {
         if new_config.ws_url != self.ws_url || new_config.book_depth != self.book_depth {
             crate::events::restart_required(
-                "kraken",
+                log_venue(self.futures),
                 crate::events::RestartSetting::Connection,
                 "websocket or depth settings",
             );
@@ -311,7 +316,7 @@ impl App {
             let pair = market.pair.clone();
             self.add_market(market)?;
             self.subscribe(ws, std::slice::from_ref(&pair)).await?;
-            crate::events::market_added("kraken", None, &pair);
+            crate::events::market_added(log_venue(self.futures), None, &pair);
         }
         Ok(())
     }
@@ -584,7 +589,12 @@ impl App {
             LostReason::ChecksumMismatch,
             format!("expected {expected}, computed {checksum}"),
         )
-        .log("kraken", None, &symbol, Some(market.consecutive_mismatches));
+        .log(
+            log_venue(market.config.futures),
+            None,
+            &symbol,
+            Some(market.consecutive_mismatches),
+        );
         resubscribe.push(symbol);
         Ok(())
     }

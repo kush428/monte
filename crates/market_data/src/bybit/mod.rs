@@ -232,7 +232,14 @@ impl CategoryApp {
         // Editing the recorded instruments file adds its new markets.
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections("bybit", self.run_seconds, self, refresh, steps).await
+        record_connections(
+            crate::events::ConnectionLog::for_category("bybit", self.category.as_str()),
+            self.run_seconds,
+            self,
+            refresh,
+            steps,
+        )
+        .await
     }
 
     /// Connect every lane, and subscribe every market recorded, hot-added

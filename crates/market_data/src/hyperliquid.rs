@@ -123,7 +123,14 @@ impl App {
         // Editing the recorded instruments file adds its new coins.
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections("hyperliquid", self.config.run_seconds, self, refresh, steps).await
+        record_connections(
+            crate::events::ConnectionLog::new("hyperliquid"),
+            self.config.run_seconds,
+            self,
+            refresh,
+            steps,
+        )
+        .await
     }
 
     /// Connect, and subscribe every coin recorded, hot-added ones included.

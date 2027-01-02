@@ -483,7 +483,10 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], V::load_config)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
         record_connections(
-            &V::VENUE_ID.to_ascii_lowercase(),
+            crate::events::ConnectionLog::for_category(
+                &V::VENUE_ID.to_ascii_lowercase(),
+                self.category,
+            ),
             self.run_seconds,
             self,
             refresh,

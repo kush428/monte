@@ -160,7 +160,7 @@ impl App {
         request_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let steps = (Self::connect, Self::record, Self::forget_books);
         record_connections(
-            "lighter",
+            crate::events::ConnectionLog::new("lighter"),
             self.run_seconds,
             self,
             (refresh, request_tick),

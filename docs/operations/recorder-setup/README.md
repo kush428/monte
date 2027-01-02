@@ -474,14 +474,14 @@ Match alerts on `event`, not on the message: an event keeps its name when the
 message is reworded. For example, a lost connection logs:
 
 ```json
-{"attempt":1,"attempt_limit":10,"error":"OKX swap websocket silent for 30s (fast)","event":"market_data.feed.dropped","level":"WARN","message":"connection lost; reconnecting","retry_ms":250,"target":"monte_market_data::events","timestamp":"2027-01-01T00:00:00.000000Z","venue":"okx"}
+{"attempt":1,"attempt_limit":10,"category":"swap","error":"OKX swap websocket silent for 30s (fast)","event":"market_data.feed.dropped","level":"WARN","message":"connection lost; reconnecting","retry_ms":250,"target":"monte_market_data::events","timestamp":"2027-01-01T00:00:00.000000Z","venue":"okx"}
 ```
 
 | Event | Level | Fields | Meaning |
 | --- | --- | --- | --- |
-| `market_data.feed.dropped` | WARN | `attempt`, `attempt_limit`, `connection`, `error`, `retry_ms`, `symbol`, `venue` | A connection was lost. Logged once per outage. |
-| `market_data.feed.reconnect_failed` | WARN | `attempt`, `attempt_limit`, `connection`, `error`, `retry_ms`, `symbol`, `venue` | An attempt to replace it failed. |
-| `market_data.feed.restored` | INFO | `connection`, `symbol`, `venue` | It was replaced. |
+| `market_data.feed.dropped` | WARN | `attempt`, `attempt_limit`, `category`, `connection`, `error`, `retry_ms`, `symbol`, `venue` | A connection was lost. Logged once per outage. |
+| `market_data.feed.reconnect_failed` | WARN | `attempt`, `attempt_limit`, `category`, `connection`, `error`, `retry_ms`, `symbol`, `venue` | An attempt to replace it failed. |
+| `market_data.feed.restored` | INFO | `category`, `connection`, `symbol`, `venue` | It was replaced. |
 | `market_data.book.gap` | WARN | `category`, `channel`, `expected`, `gaps_in_a_row`, `got`, `symbol`, `unreported`, `venue` | A book update was missed. The book is unusable until a new snapshot. |
 | `market_data.book.lost` | WARN | `category`, `detail`, `gaps_in_a_row`, `reason`, `symbol`, `venue` | The recorder discarded a book for another `reason`, listed below. It is unusable until a new snapshot. |
 | `market_data.market.added` | INFO | `category`, `symbol`, `venue` | [Config refresh](#config-refresh) added a market. |
@@ -518,7 +518,9 @@ wording can change:
 - **A field that does not apply is left out.** `connection` appears only where a
   recorder replaces one of its connections alone, as Coinbase does for
   `exchange`. Connection events have a `symbol` only on Extended, where each
-  market has its own connections.
+  market has its own connections. They have a `category`, such as `spot`,
+  except on Coinbase, Extended, Hyperliquid and Lighter, which do not connect
+  once per category.
 - **Kalshi's gaps have no `symbol`.** It numbers a whole connection, so a gap
   costs every book on it. They are logged at most once a minute; `unreported`
   counts the others since the last one. A restart of its numbering, logged as

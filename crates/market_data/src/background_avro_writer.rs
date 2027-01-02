@@ -367,7 +367,7 @@ mod tests {
         );
         let mut attempts = 0;
         let run = record_connections(
-            "test",
+            crate::events::ConnectionLog::new("test"),
             Some(Duration::from_secs(5)),
             &mut attempts,
             (),

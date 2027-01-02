@@ -256,7 +256,7 @@ impl CategoryApp {
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
         record_connections(
-            "binance",
+            crate::events::ConnectionLog::for_category("binance", self.category.as_str()),
             self.run_seconds,
             self,
             (snapshot_results, refresh),

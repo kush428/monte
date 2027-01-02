@@ -562,9 +562,9 @@ pub(crate) type Session<'a> = (
 /// records from it until it ends. Once one is lost, `forget_books` empties
 /// its books, and reconnects in a row back off from 250 ms to 10 s until the
 /// limit, or an error no connection recovers from (see `is_lost`). Each loss,
-/// failed reconnect and recovery is logged as an event of `venue`.
+/// failed reconnect and recovery is logged as an event of `logged`.
 pub(crate) async fn record_connections<A, S, C, Connect, Record, Forget>(
-    venue: &str,
+    logged: ConnectionLog<'_>,
     run_seconds: Option<Duration>,
     app: &mut A,
     state: S,
@@ -580,7 +580,7 @@ where
         Some(delay) => reconnect_after(delay, connect(app)).await,
     };
     record_connections_with(
-        ConnectionLog::new(venue),
+        logged,
         run_seconds,
         app,
         state,
@@ -604,8 +604,7 @@ pub(crate) async fn reconnect_after<C>(
 /// [`record_connections`] for a recorder with other work to do while its
 /// connection is replaced. `connect` also gets the state, and the wait before a
 /// reconnect (`None` for the first connect), which it must pass to
-/// [`reconnect_after`]. A stop drops it at any await. `logged` names the
-/// connection in its events.
+/// [`reconnect_after`]. A stop drops it at any await.
 pub(crate) async fn record_connections_with<A, S, C, Connect, Record, Forget>(
     logged: ConnectionLog<'_>,
     run_seconds: Option<Duration>,
@@ -945,7 +944,13 @@ mod tests {
             },
             |_: &mut [usize; 2]| Ok(Vec::new()),
         );
-        let run = record_connections("test", run_seconds, &mut counts, (), steps);
+        let run = record_connections(
+            ConnectionLog::new("test"),
+            run_seconds,
+            &mut counts,
+            (),
+            steps,
+        );
         let ended = tokio::time::timeout(RECONNECT_TIMEOUT / 2, run).await;
         (ended.expect("ended before a reconnect timed out"), counts)
     }
