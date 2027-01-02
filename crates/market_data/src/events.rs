@@ -66,6 +66,8 @@ pub(crate) struct ConnectionLog<'a> {
     venue: &'a str,
     /// Which one, where a recorder replaces one of several alone.
     name: Option<&'a str>,
+    /// Whose, where each market has its own.
+    symbol: Option<&'a str>,
 }
 
 /// The reconnect that follows a lost connection or a failed attempt.
@@ -78,13 +80,26 @@ pub(crate) struct Retry {
 
 impl<'a> ConnectionLog<'a> {
     pub(crate) const fn new(venue: &'a str) -> Self {
-        Self { venue, name: None }
+        Self {
+            venue,
+            name: None,
+            symbol: None,
+        }
     }
 
     pub(crate) const fn named(venue: &'a str, name: &'a str) -> Self {
         Self {
             venue,
             name: Some(name),
+            symbol: None,
+        }
+    }
+
+    pub(crate) const fn for_market(venue: &'a str, symbol: &'a str) -> Self {
+        Self {
+            venue,
+            name: None,
+            symbol: Some(symbol),
         }
     }
 
@@ -94,6 +109,7 @@ impl<'a> ConnectionLog<'a> {
             event = "market_data.feed.dropped",
             venue = self.venue,
             connection = self.name,
+            symbol = self.symbol,
             error = format_args!("{cause:#}"),
             retry_ms = retry.delay.as_millis() as u64,
             attempt = retry.attempt.map(|(attempt, _)| attempt),
@@ -108,6 +124,7 @@ impl<'a> ConnectionLog<'a> {
             event = "market_data.feed.reconnect_failed",
             venue = self.venue,
             connection = self.name,
+            symbol = self.symbol,
             error = format_args!("{cause:#}"),
             retry_ms = retry.delay.as_millis() as u64,
             attempt = retry.attempt.map(|(attempt, _)| attempt),
@@ -122,6 +139,7 @@ impl<'a> ConnectionLog<'a> {
             event = "market_data.feed.restored",
             venue = self.venue,
             connection = self.name,
+            symbol = self.symbol,
             "reconnected"
         );
     }
@@ -451,7 +469,11 @@ mod tests {
             delay: Duration::from_millis(250),
             attempt: Some((1, 10)),
         };
-        let connection = ConnectionLog::named("coinbase", "exchange");
+        let connection = ConnectionLog {
+            venue: "coinbase",
+            name: Some("exchange"),
+            symbol: Some("BTC-USD"),
+        };
         connection.dropped(&cause, retry);
         connection.reconnect_failed(&cause, retry);
         connection.restored();
@@ -567,7 +589,7 @@ mod tests {
         ConnectionLog::new("okx").dropped(&"closed", retry);
         let events = recording.take();
         assert!(!events[0].contains_key("category"));
-        for name in ["connection", "attempt", "attempt_limit"] {
+        for name in ["connection", "symbol", "attempt", "attempt_limit"] {
             assert!(!events[1].contains_key(name), "{name}");
         }
         assert_eq!(events[1]["retry_ms"], "1000");

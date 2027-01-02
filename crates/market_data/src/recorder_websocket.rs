@@ -580,7 +580,7 @@ where
         Some(delay) => reconnect_after(delay, connect(app)).await,
     };
     record_connections_with(
-        venue,
+        ConnectionLog::new(venue),
         run_seconds,
         app,
         state,
@@ -604,9 +604,10 @@ pub(crate) async fn reconnect_after<C>(
 /// [`record_connections`] for a recorder with other work to do while its
 /// connection is replaced. `connect` also gets the state, and the wait before a
 /// reconnect (`None` for the first connect), which it must pass to
-/// [`reconnect_after`]. A stop drops it at any await.
+/// [`reconnect_after`]. A stop drops it at any await. `logged` names the
+/// connection in its events.
 pub(crate) async fn record_connections_with<A, S, C, Connect, Record, Forget>(
-    venue: &str,
+    logged: ConnectionLog<'_>,
     run_seconds: Option<Duration>,
     app: &mut A,
     mut state: S,
@@ -619,7 +620,6 @@ where
 {
     let mut shutdown = ShutdownSignal::new()?;
     let mut reconnects = Reconnects::from_env()?;
-    let logged = ConnectionLog::new(venue);
     let stop_at = run_seconds.map(|duration| Instant::now() + duration);
     // A stop ends the first connect at once too, as it does a reconnect below.
     let mut connection = tokio::select! {

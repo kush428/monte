@@ -245,7 +245,7 @@ impl App {
         };
         let steps = (Self::connect, Self::record, Self::forget_books);
         record_connections_with(
-            "coinbase",
+            ConnectionLog::new("coinbase"),
             self.config.run_seconds,
             self,
             (refresh, exchange),
