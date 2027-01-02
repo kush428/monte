@@ -471,7 +471,11 @@ impl App {
         if new_config.ws_url != self.config.ws_url
             || new_config.exchange_ws_url != self.config.exchange_ws_url
         {
-            crate::events::restart_required("coinbase", "websocket URL");
+            crate::events::restart_required(
+                "coinbase",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
+            );
             return Ok(());
         }
 

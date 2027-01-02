@@ -539,11 +539,19 @@ impl CategoryApp {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url {
-            crate::events::restart_required("okx", "websocket URL");
+            crate::events::restart_required(
+                "okx",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
+            );
             return Ok(());
         }
         if new_config.book_channel != self.book_channel {
-            crate::events::restart_required("okx", "book channel");
+            crate::events::restart_required(
+                "okx",
+                crate::events::RestartSetting::Connection,
+                "book channel",
+            );
             return Ok(());
         }
 

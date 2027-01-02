@@ -291,7 +291,11 @@ impl CategoryApp {
             || new_config.depth_levels != self.depth_levels
             || new_config.depth_interval != self.depth_interval
         {
-            crate::events::restart_required("based", "websocket URL or depth");
+            crate::events::restart_required(
+                "based",
+                crate::events::RestartSetting::Connection,
+                "websocket URL or depth",
+            );
             return Ok(());
         }
 

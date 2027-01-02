@@ -246,7 +246,11 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.config.ws_url {
-            crate::events::restart_required("upbit", "websocket URL");
+            crate::events::restart_required(
+                "upbit",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
+            );
             return Ok(());
         }
 

@@ -500,7 +500,11 @@ impl CategoryApp {
             || new_config.sbe_ws_url_for(self.category) != self.sbe_ws_url
             || new_config.orderbook_depths != self.orderbook_depths
         {
-            crate::events::restart_required("bybit", "websocket or orderbook settings");
+            crate::events::restart_required(
+                "bybit",
+                crate::events::RestartSetting::Connection,
+                "websocket or orderbook settings",
+            );
             return Ok(());
         }
 

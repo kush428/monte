@@ -13,7 +13,7 @@
 
 use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
 use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
-use crate::events::BookLoss;
+use crate::events::{BookLoss, RestartSetting};
 use crate::instrument_metadata::InstrumentMetadataCatalog;
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra};
 use crate::live_publish::{
@@ -735,6 +735,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         {
             crate::events::restart_required(
                 &V::VENUE_ID.to_ascii_lowercase(),
+                RestartSetting::Connection,
                 "websocket URL or book depth",
             );
             return Ok(());
@@ -752,8 +753,9 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         if total > V::MAX_MARKETS {
             crate::events::restart_required(
                 &V::VENUE_ID.to_ascii_lowercase(),
+                RestartSetting::MarketLimit,
                 &format!(
-                    "markets: {total} with those removed since the start, over the {} one \
+                    "{total} markets with those removed since the start, over the {} one \
                      connection allows",
                     V::MAX_MARKETS
                 ),
@@ -1029,14 +1031,14 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 "{} {} {pair} OBU hit {gaps} consecutive sequence gaps ({})",
                 V::LABEL,
                 self.category,
-                loss.reason,
+                loss.detail,
             );
         }
         loss.log(
             &V::VENUE_ID.to_ascii_lowercase(),
             Some(self.category),
             pair,
-            gaps,
+            Some(gaps),
         );
         let merged = market.book.invalidate_depth(depth)?;
         if !market.book.is_started() {

@@ -13,6 +13,53 @@ use std::path::Path;
 use std::time::Duration;
 use tracing::{error, info, warn};
 
+/// An enum logged as a fixed string, so that alerts can match it exactly.
+macro_rules! logged_enum {
+    ($(#[$meta:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident = $text:literal,)+ }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum $name { $($(#[$doc])* $variant,)+ }
+
+        impl $name {
+            #[cfg(test)]
+            const ALL: &[Self] = &[$(Self::$variant,)+];
+
+            pub(crate) const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $text,)+ }
+            }
+        }
+    };
+}
+
+logged_enum! {
+    /// Why a book was discarded, other than a gap.
+    LostReason {
+        ChecksumMismatch = "checksum_mismatch",
+        Crossed = "crossed",
+        EmptySide = "empty_side",
+        /// A level's size would go below zero.
+        InvalidLevel = "invalid_level",
+        MissingSequence = "missing_sequence",
+        /// The venue's sequence numbers went backwards.
+        SequenceRestarted = "sequence_restarted",
+        EpochChanged = "epoch_changed",
+        /// The market moved past every level a depth-limited stream sent.
+        OutOfRange = "out_of_range",
+        /// A later snapshot disagrees with the book.
+        ImageMismatch = "image_mismatch",
+    }
+}
+
+logged_enum! {
+    /// What a restart would apply.
+    RestartSetting {
+        /// The URL, depth, or channels of a venue connection.
+        Connection = "connection",
+        /// More markets than one connection may carry.
+        MarketLimit = "market_limit",
+    }
+}
+
 /// Logs what happens to one connection a recorder keeps open.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ConnectionLog<'a> {
@@ -121,76 +168,91 @@ impl BookGap<'_> {
 /// Why a recorder discards a market's book, where it may be more than a gap.
 #[derive(Debug, PartialEq)]
 pub(crate) struct BookLoss {
-    /// For the error that stops the recorder after too many in a row.
-    pub reason: String,
-    /// For a gap, the sequence number expected and the one that came.
-    gap: Option<(i64, Option<i64>)>,
+    cause: LossCause,
+    /// Also for the error that stops the recorder after too many in a row.
+    pub detail: String,
+}
+
+#[derive(Debug, PartialEq)]
+enum LossCause {
+    Gap { expected: i64, got: Option<i64> },
+    Other(LostReason),
 }
 
 impl BookLoss {
-    pub(crate) const fn gap(expected: i64, got: Option<i64>, reason: String) -> Self {
+    pub(crate) const fn gap(expected: i64, got: Option<i64>, detail: String) -> Self {
         Self {
-            reason,
-            gap: Some((expected, got)),
+            cause: LossCause::Gap { expected, got },
+            detail,
         }
     }
 
     /// The book cannot be trusted, though no update is known to be missing.
-    pub(crate) fn other(reason: impl Into<String>) -> Self {
+    pub(crate) fn other(reason: LostReason, detail: impl Into<String>) -> Self {
         Self {
-            reason: reason.into(),
-            gap: None,
+            cause: LossCause::Other(reason),
+            detail: detail.into(),
         }
     }
 
-    /// `in_a_row` counts losses of either kind, this one included.
-    pub(crate) fn log(&self, venue: &str, category: Option<&str>, symbol: &str, in_a_row: u32) {
-        if let Some((expected, got)) = self.gap {
-            return BookGap {
+    /// `in_a_row` counts losses of either kind, this one included, where the
+    /// recorder stops after too many.
+    pub(crate) fn log(
+        &self,
+        venue: &str,
+        category: Option<&str>,
+        symbol: &str,
+        in_a_row: Option<u32>,
+    ) {
+        match self.cause {
+            LossCause::Gap { expected, got } => BookGap {
                 venue,
                 category,
                 symbol: Some(symbol),
                 expected: Some(expected),
                 got,
-                gaps_in_a_row: Some(in_a_row),
+                gaps_in_a_row: in_a_row,
                 ..BookGap::default()
             }
-            .log();
+            .log(),
+            LossCause::Other(reason) => BookLost {
+                venue,
+                category,
+                symbol: Some(symbol),
+                reason,
+                detail: &self.detail,
+                gaps_in_a_row: in_a_row,
+            }
+            .log(),
         }
-        book_lost(venue, category, Some(symbol), &self.reason, Some(in_a_row));
     }
 }
 
-/// A book was discarded, though no update is known to be missing. `symbol` is
-/// None when every book on the connection was.
-pub(crate) fn book_lost(
-    venue: &str,
-    category: Option<&str>,
-    symbol: Option<&str>,
-    reason: &str,
-    gaps_in_a_row: Option<u32>,
-) {
-    warn!(
-        event = "market_data.book.lost",
-        venue,
-        category,
-        symbol,
-        reason,
-        gaps_in_a_row,
-        "discarded the book; waiting for a new snapshot"
-    );
+/// A book discarded though no update is known to be missing.
+pub(crate) struct BookLost<'a> {
+    pub venue: &'a str,
+    pub category: Option<&'a str>,
+    /// None when every book on the connection was.
+    pub symbol: Option<&'a str>,
+    pub reason: LostReason,
+    pub detail: &'a str,
+    /// As in [`BookGap`].
+    pub gaps_in_a_row: Option<u32>,
 }
 
-/// The recorder's book does not add up to the venue's checksum.
-pub(crate) fn book_checksum_mismatch(venue: &str, symbol: &str, expected: u32, got: u32) {
-    warn!(
-        event = "market_data.book.checksum_mismatch",
-        venue,
-        symbol,
-        expected,
-        got,
-        "book checksum does not match the venue's; waiting for a new snapshot"
-    );
+impl BookLost<'_> {
+    pub(crate) fn log(self) {
+        warn!(
+            event = "market_data.book.lost",
+            venue = self.venue,
+            category = self.category,
+            symbol = self.symbol,
+            reason = self.reason.as_str(),
+            detail = self.detail,
+            gaps_in_a_row = self.gaps_in_a_row,
+            "discarded the book; waiting for a new snapshot"
+        );
+    }
 }
 
 /// A market newly listed in the config is being recorded.
@@ -201,12 +263,15 @@ pub(crate) fn market_added(venue: &str, category: Option<&str>, symbol: &str) {
     );
 }
 
-/// `settings` changed in a way only a restart applies, so the config was not
-/// reloaded.
-pub(crate) fn restart_required(venue: &str, settings: &str) {
+/// A setting changed in a way only a restart applies, so the config was not
+/// reloaded. `detail` says which, as closely as the recorder knows.
+pub(crate) fn restart_required(venue: &str, setting: RestartSetting, detail: &str) {
     error!(
         event = "market_data.config.restart_required",
-        venue, settings, "config change needs a restart"
+        venue,
+        setting = setting.as_str(),
+        detail,
+        "config change needs a restart"
     );
 }
 
@@ -401,10 +466,14 @@ mod tests {
             unreported: Some(0),
         }
         .log();
-        BookLoss::other("crossed book").log("travix", Some("perp"), "BTC-USD", 1);
-        book_checksum_mismatch("kraken", "BTC/USD", 1, 2);
+        BookLoss::other(LostReason::Crossed, "crossed book").log(
+            "travix",
+            Some("perp"),
+            "BTC-USD",
+            Some(1),
+        );
         market_added("okx", Some("swap"), "BTC-USDT-SWAP");
-        restart_required("okx", "websocket URL");
+        restart_required("okx", RestartSetting::Connection, "websocket URL");
         config_stat_failed(Path::new("a.json"), &cause);
         config_refresh_failed(Path::new("a.json"), &cause);
         diagnostic_spool_failed("kuru2", "gap", &cause);
@@ -444,18 +513,46 @@ mod tests {
         assert_eq!(logged, listed);
     }
 
+    /// The guide lists exactly the values each enum field can have.
+    #[test]
+    fn field_values_are_documented() {
+        let guide = include_str!("../../../docs/operations/recorder-setup/README.md");
+        let listed = |field: &str| -> Vec<&str> {
+            let start = format!("| `{field}` | `");
+            guide
+                .lines()
+                .filter_map(|line| line.strip_prefix(&start)?.split('`').next())
+                .collect()
+        };
+        let reasons: Vec<_> = LostReason::ALL.iter().map(|r| r.as_str()).collect();
+        assert_eq!(listed("reason"), reasons);
+        let settings: Vec<_> = RestartSetting::ALL.iter().map(|s| s.as_str()).collect();
+        assert_eq!(listed("setting"), settings);
+    }
+
     /// A lost book is a gap only when a sequence number shows one.
     #[test]
     fn a_lost_book_is_a_gap_only_when_updates_are_missing() {
         let recording = Recording::start();
-        BookLoss::gap(5, Some(7), "expected 5, got 7".into()).log("gate", None, "BTC_USDT", 2);
-        BookLoss::other("crossed book").log("travix", None, "BTC-USD", 1);
+        BookLoss::gap(5, Some(7), "expected 5, got 7".into()).log(
+            "gate",
+            None,
+            "BTC_USDT",
+            Some(2),
+        );
+        BookLoss::other(LostReason::Crossed, "crossed book").log(
+            "travix",
+            None,
+            "BTC-USD",
+            Some(1),
+        );
         let events = recording.take();
         assert_eq!(events[0]["event"], "market_data.book.gap");
         assert_eq!((&*events[0]["expected"], &*events[0]["got"]), ("5", "7"));
         assert_eq!(events[0]["gaps_in_a_row"], "2");
         assert_eq!(events[1]["event"], "market_data.book.lost");
-        assert_eq!(events[1]["reason"], "crossed book");
+        assert_eq!(events[1]["reason"], "crossed");
+        assert_eq!(events[1]["detail"], "crossed book");
     }
 
     /// What is not known is left out, not logged as empty.

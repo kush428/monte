@@ -459,7 +459,11 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.config.ws_url {
-            crate::events::restart_required("qfex", "websocket URL");
+            crate::events::restart_required(
+                "qfex",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
+            );
             return Ok(());
         }
         let now_ns = now_timestamp_ns()?;

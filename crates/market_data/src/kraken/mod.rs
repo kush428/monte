@@ -20,6 +20,7 @@ mod config;
 
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::events::{BookLoss, LostReason};
 use crate::level_events::{ArchivedTradeSide, LevelPayload, TradeExtra};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
@@ -294,7 +295,11 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url || new_config.book_depth != self.book_depth {
-            crate::events::restart_required("kraken", "websocket or depth settings");
+            crate::events::restart_required(
+                "kraken",
+                crate::events::RestartSetting::Connection,
+                "websocket or depth settings",
+            );
             return Ok(());
         }
         let new_markets = new_config
@@ -575,7 +580,11 @@ impl App {
                 market.consecutive_mismatches
             );
         }
-        crate::events::book_checksum_mismatch("kraken", &symbol, expected, checksum);
+        BookLoss::other(
+            LostReason::ChecksumMismatch,
+            format!("expected {expected}, computed {checksum}"),
+        )
+        .log("kraken", None, &symbol, Some(market.consecutive_mismatches));
         resubscribe.push(symbol);
         Ok(())
     }

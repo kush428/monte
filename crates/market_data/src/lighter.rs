@@ -322,7 +322,11 @@ impl App {
         outbound: &mut VecDeque<OutboundRequest>,
     ) -> Result<()> {
         if new_config.ws_url != self.ws_url {
-            crate::events::restart_required("lighter", "websocket URL");
+            crate::events::restart_required(
+                "lighter",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
+            );
             return Ok(());
         }
 

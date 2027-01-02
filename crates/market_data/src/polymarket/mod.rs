@@ -305,7 +305,11 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url {
-            crate::events::restart_required("polymarket", "websocket URL");
+            crate::events::restart_required(
+                "polymarket",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
+            );
             return Ok(());
         }
         let new_markets: Vec<MarketConfig> = new_config

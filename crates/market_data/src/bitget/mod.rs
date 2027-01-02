@@ -367,7 +367,11 @@ impl CategoryApp {
         if new_config.ws_url_for(self.category) != self.ws_url
             || new_config.book_channels != self.book_channels
         {
-            crate::events::restart_required("bitget", "websocket URL or book channels");
+            crate::events::restart_required(
+                "bitget",
+                crate::events::RestartSetting::Connection,
+                "websocket URL or book channels",
+            );
             return Ok(());
         }
         let new_markets: Vec<MarketConfig> = new_config

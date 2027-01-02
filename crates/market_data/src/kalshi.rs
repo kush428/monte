@@ -20,6 +20,7 @@
 
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::binance::FastGapLog as GapLog;
+use crate::events::{BookLost, LostReason};
 use crate::level_events::{
     ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra, is_print,
 };
@@ -986,9 +987,17 @@ impl App {
                         // Ignoring them would freeze the books.
                         let restarted = self.repeated_deltas >= MAX_REPEATED_DELTAS;
                         if restarted {
-                            let reason =
+                            let detail =
                                 format!("sequence numbers restarted: last {prev}, now {seq}");
-                            crate::events::book_lost("kalshi", None, None, &reason, None);
+                            BookLost {
+                                venue: "kalshi",
+                                category: None,
+                                symbol: None,
+                                reason: LostReason::SequenceRestarted,
+                                detail: &detail,
+                                gaps_in_a_row: None,
+                            }
+                            .log();
                             repeated = false;
                         }
                         let skipped = seq > prev.saturating_add(1);
@@ -1136,8 +1145,16 @@ impl App {
                     Ok(Some(c)) => c,
                     Ok(None) => return Ok(()),
                     Err(()) => {
-                        let reason = format!("negative level after delta_fp={}", m.delta_fp);
-                        crate::events::book_lost("kalshi", None, Some(&rt.ticker), &reason, None);
+                        let detail = format!("negative level after delta_fp={}", m.delta_fp);
+                        BookLost {
+                            venue: "kalshi",
+                            category: None,
+                            symbol: Some(&rt.ticker),
+                            reason: LostReason::InvalidLevel,
+                            detail: &detail,
+                            gaps_in_a_row: None,
+                        }
+                        .log();
                         rt.book.clear();
                         rt.missed_seq = env.seq;
                         rt.record_event(KalshiEventRow {
@@ -1198,8 +1215,16 @@ impl App {
                     Ok(Some(c)) => c,
                     Ok(None) => return Ok(()),
                     Err(()) => {
-                        let reason = format!("negative level after delta={}", m.delta);
-                        crate::events::book_lost("kalshi", None, Some(&rt.ticker), &reason, None);
+                        let detail = format!("negative level after delta={}", m.delta);
+                        BookLost {
+                            venue: "kalshi",
+                            category: None,
+                            symbol: Some(&rt.ticker),
+                            reason: LostReason::InvalidLevel,
+                            detail: &detail,
+                            gaps_in_a_row: None,
+                        }
+                        .log();
                         rt.book.clear();
                         rt.missed_seq = env.seq;
                         rt.record_event(KalshiEventRow {

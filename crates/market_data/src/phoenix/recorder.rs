@@ -636,7 +636,11 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.config.ws_url {
-            crate::events::restart_required("phoenix", "websocket URL");
+            crate::events::restart_required(
+                "phoenix",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
+            );
             return Ok(());
         }
         // A relisted or re-specified market must start new segments under

@@ -14,7 +14,7 @@
 //! A refill image is also checked against the levels already held, so a book
 //! that has drifted from the venue's is dropped rather than extended.
 
-use crate::events::BookLoss;
+use crate::events::{BookLoss, LostReason};
 use crate::level_events::Level;
 use monte_core::Side;
 use std::collections::{BTreeMap, VecDeque};
@@ -434,7 +434,7 @@ impl WindowedBook {
             );
             // The market sequence can chain while the venue-wide one steps back.
             let loss = if delta.market_seq == book.market_seq + 1 {
-                BookLoss::other(reason)
+                BookLoss::other(LostReason::SequenceRestarted, reason)
             } else {
                 BookLoss::gap(book.market_seq + 1, Some(delta.market_seq), reason)
             };
@@ -444,7 +444,10 @@ impl WindowedBook {
         }
         let (bids, asks) = book.apply(depth, &delta);
         if book.bids.exhausted() || book.asks.exhausted() {
-            let lost = self.lose(BookLoss::other("the market moved past every known level"));
+            let lost = self.lose(BookLoss::other(
+                LostReason::OutOfRange,
+                "the market moved past every known level",
+            ));
             self.buffer(delta);
             return lost;
         }
@@ -534,7 +537,7 @@ impl WindowedBook {
             .disagreement(Side::Buy, &fresh.bids)
             .or_else(|| book.asks.disagreement(Side::Sell, &fresh.asks));
         if let Some(price) = disagreement {
-            return self.lose(BookLoss::other(format!(
+            return self.lose(BookLoss::other(LostReason::ImageMismatch, format!(
                 "the held book disagrees with the image at lastSequenceId {} on the level at {price}",
                 image.market_seq
             )));

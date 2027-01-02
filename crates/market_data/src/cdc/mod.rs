@@ -381,7 +381,11 @@ impl App {
             || new_config.book_depth != self.book_depth
             || new_config.book_update_frequency_ms != self.book_update_frequency_ms
         {
-            crate::events::restart_required("cdc", "websocket URL or book parameters");
+            crate::events::restart_required(
+                "cdc",
+                crate::events::RestartSetting::Connection,
+                "websocket URL or book parameters",
+            );
             return Ok(());
         }
         let new_markets: Vec<MarketConfig> = new_config

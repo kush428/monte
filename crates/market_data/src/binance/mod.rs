@@ -416,7 +416,11 @@ impl CategoryApp {
             || new_fast_depth != self.usdm_fast_depth
             || new_config.uses_sbe(self.category) != self.spot_sbe
         {
-            crate::events::restart_required("binance", "websocket or depth settings");
+            crate::events::restart_required(
+                "binance",
+                crate::events::RestartSetting::Connection,
+                "websocket or depth settings",
+            );
             return Ok(());
         }
 

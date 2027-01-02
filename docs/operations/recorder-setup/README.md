@@ -483,10 +483,9 @@ message is reworded. For example, a lost connection logs:
 | `market_data.feed.reconnect_failed` | WARN | `attempt`, `attempt_limit`, `connection`, `error`, `retry_ms`, `venue` | An attempt to replace it failed. |
 | `market_data.feed.restored` | INFO | `connection`, `venue` | It was replaced. |
 | `market_data.book.gap` | WARN | `category`, `channel`, `expected`, `gaps_in_a_row`, `got`, `symbol`, `unreported`, `venue` | A book update was missed. The book is unusable until a new snapshot. |
-| `market_data.book.lost` | WARN | `category`, `gaps_in_a_row`, `reason`, `symbol`, `venue` | The recorder discarded a book for another reason, such as a crossed book. It is unusable until a new snapshot. |
-| `market_data.book.checksum_mismatch` | WARN | `expected`, `got`, `symbol`, `venue` | The recorder's book does not match the venue's checksum. |
+| `market_data.book.lost` | WARN | `category`, `detail`, `gaps_in_a_row`, `reason`, `symbol`, `venue` | The recorder discarded a book for another `reason`, listed below. It is unusable until a new snapshot. |
 | `market_data.market.added` | INFO | `category`, `symbol`, `venue` | [Config refresh](#config-refresh) added a market. |
-| `market_data.config.restart_required` | ERROR | `settings`, `venue` | A changed setting needs a restart. The new config was not applied. |
+| `market_data.config.restart_required` | ERROR | `detail`, `setting`, `venue` | A changed `setting`, listed below, needs a restart. The new config was not applied. |
 | `market_data.config.stat_failed` | WARN | `error`, `path` | The config file could not be checked for changes. |
 | `market_data.config.refresh_failed` | ERROR | `error`, `path` | The config file changed but could not be loaded. |
 | `market_data.publish.connect_failed` | WARN | `error` | Could not connect to NATS. It retries. |
@@ -498,6 +497,23 @@ message is reworded. For example, a lost connection logs:
 | `market_data.publish.serialize_failed` | ERROR | `error` | A live message could not be encoded. |
 | `market_data.envelope.slow_parse` | WARN | `at`, `bytes`, `context`, `feed`, `unreported` | A reader of the live stream used its slow parser. Logged by consumers, not recorders. |
 | `market_data.diagnostic.spool_failed` | ERROR | `error`, `kind`, `venue` | A diagnostic could not be saved. |
+
+Two fields take only these values. Match on them, not on `detail`, whose
+wording can change:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `reason` | `checksum_mismatch` | The book does not match the venue's checksum. |
+| `reason` | `crossed` | The best bid is at or above the best ask. |
+| `reason` | `empty_side` | The book has no bids or no asks. |
+| `reason` | `invalid_level` | An update would take a level's size below zero. |
+| `reason` | `missing_sequence` | A message came without its sequence number. |
+| `reason` | `sequence_restarted` | The venue's sequence numbers went backwards. |
+| `reason` | `epoch_changed` | The venue started a new version of the book. |
+| `reason` | `out_of_range` | The price moved past every level the venue had sent. |
+| `reason` | `image_mismatch` | A later snapshot disagrees with the book. |
+| `setting` | `connection` | The websocket URL, book depth, or channels changed. |
+| `setting` | `market_limit` | The new list has more markets than one connection allows. |
 
 - **A field that does not apply is left out.** `connection` appears only where a
   recorder replaces one of its connections alone, as Coinbase does for
