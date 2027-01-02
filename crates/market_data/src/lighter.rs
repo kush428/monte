@@ -537,12 +537,11 @@ impl App {
                     }
                     crate::events::BookGap {
                         venue: "lighter",
-                        category: None,
-                        symbol: &market.config.symbol,
-                        channel: None,
+                        symbol: Some(&market.config.symbol),
                         expected: Some(expected_begin_nonce),
                         got: got_begin_nonce,
                         gaps_in_a_row: Some(market.consecutive_gaps),
+                        ..Default::default()
                     }
                     .log();
                     market.last_nonce = None;

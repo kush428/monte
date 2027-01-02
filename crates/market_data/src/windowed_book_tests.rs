@@ -151,7 +151,9 @@ fn a_gap_loses_the_book_until_a_new_image_bridges() {
     let mut book = seeded(100);
     delta(book.apply(message(Delta, 101, &[(99.0, 3.0)], &[])));
     delta(book.apply(message(Delta, 102, &[(99.0, 4.0)], &[])));
-    let WindowedStep::Lost(reason) = book.apply(message(Delta, 104, &[(99.0, 5.0)], &[])) else {
+    let WindowedStep::Lost(BookLoss { reason, .. }) =
+        book.apply(message(Delta, 104, &[(99.0, 5.0)], &[]))
+    else {
         panic!("103 is missing")
     };
     assert!(reason.contains("expected lastSequenceId 103"), "{reason}");
@@ -297,7 +299,7 @@ fn a_refill_that_disagrees_loses_the_book() {
     assert_eq!(book.take_image_request(later()), Some(true));
     let mut asks = ladder(1_077.0, 1.0, 100);
     asks[3].1 = 2.0;
-    let WindowedStep::Lost(reason) = book.apply(message(
+    let WindowedStep::Lost(BookLoss { reason, .. }) = book.apply(message(
         PeriodicImage,
         101,
         &ladder(1_000.0, -1.0, 100),

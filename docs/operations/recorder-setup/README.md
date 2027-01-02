@@ -332,8 +332,8 @@ instead.
   same protocol version. A mismatch is refused when the reader connects.
 - **Verification:** the recorder logs `serving direct market data at <path>` at
   startup, and `direct reader "<name>" reads <subject>` for each
-  subscription. If it can't open the socket, it logs `direct market data
-  disabled` with the reason, and keeps recording and publishing to NATS.
+  subscription. If it can't open the socket, it logs
+  `market_data.publish.direct_disabled` with the reason, and keeps recording and publishing to NATS.
 
 ### Direct Ring Size
 
@@ -482,7 +482,8 @@ message is reworded. For example, a lost connection logs:
 | `market_data.feed.dropped` | WARN | `attempt`, `attempt_limit`, `connection`, `error`, `retry_ms`, `venue` | A connection was lost. Logged once per outage. |
 | `market_data.feed.reconnect_failed` | WARN | `attempt`, `attempt_limit`, `connection`, `error`, `retry_ms`, `venue` | An attempt to replace it failed. |
 | `market_data.feed.restored` | INFO | `connection`, `venue` | It was replaced. |
-| `market_data.book.gap` | WARN | `category`, `channel`, `expected`, `gaps_in_a_row`, `got`, `symbol`, `venue` | A book update was missed. The book is unusable until a new snapshot. |
+| `market_data.book.gap` | WARN | `category`, `channel`, `expected`, `gaps_in_a_row`, `got`, `symbol`, `unreported`, `venue` | A book update was missed. The book is unusable until a new snapshot. |
+| `market_data.book.lost` | WARN | `category`, `gaps_in_a_row`, `reason`, `symbol`, `venue` | The recorder discarded a book for another reason, such as a crossed book. It is unusable until a new snapshot. |
 | `market_data.book.checksum_mismatch` | WARN | `expected`, `got`, `symbol`, `venue` | The recorder's book does not match the venue's checksum. |
 | `market_data.market.added` | INFO | `category`, `symbol`, `venue` | [Config refresh](#config-refresh) added a market. |
 | `market_data.config.restart_required` | ERROR | `settings`, `venue` | A changed setting needs a restart. The new config was not applied. |
@@ -492,7 +493,8 @@ message is reworded. For example, a lost connection logs:
 | `market_data.publish.connection_dropped` | WARN | `error` | The NATS connection was lost. It reconnects. |
 | `market_data.publish.failed` | WARN | `error` | A message could not be sent to NATS. |
 | `market_data.publish.dropped` | WARN | `dropped` | Live messages were not published: `dropped` in all since the start. Logged when that count reaches 1, 2, 4, 8 and so on. |
-| `market_data.publish.disabled` | ERROR | `error` | Live publishing is off until a restart. |
+| `market_data.publish.disabled` | ERROR | `error` | Live publishing over NATS is off until a restart. |
+| `market_data.publish.direct_disabled` | ERROR | `error` | The [direct socket](#direct-socket) could not open or stopped. It is off until a restart; NATS is unaffected. |
 | `market_data.publish.serialize_failed` | ERROR | `error` | A live message could not be encoded. |
 | `market_data.envelope.slow_parse` | WARN | `at`, `bytes`, `context`, `feed`, `unreported` | A reader of the live stream used its slow parser. Logged by consumers, not recorders. |
 | `market_data.diagnostic.spool_failed` | ERROR | `error`, `kind`, `venue` | A diagnostic could not be saved. |
@@ -500,11 +502,17 @@ message is reworded. For example, a lost connection logs:
 - **A field that does not apply is left out.** `connection` appears only where a
   recorder replaces one of its connections alone, as Coinbase does for
   `exchange`.
+- **Kalshi's gaps have no `symbol`.** It numbers a whole connection, so a gap
+  costs every book on it. They are logged at most once a minute; `unreported`
+  counts the others since the last one. A restart of its numbering, logged as
+  `market_data.book.lost`, has no `symbol` either.
+- **Market and restart events** come from every recorder that
+  [hot-reloads](#config-refresh).
 - **Not every venue logs every event yet.** Connection events come from the
-  recorders that [reconnect in process](#reconnects). Market, book, and restart
-  events come from Binance, Bybit, Coinbase, Hyperliquid, Kraken, Lighter, and
-  OKX, except that Coinbase and Hyperliquid log no book events. Other recorders
-  still log theirs as plain text.
+  recorders that [reconnect in process](#reconnects). Extended replaces
+  its connections after a gap, so it logs `market_data.feed.dropped` instead.
+  Polymarket and the on-chain recorders still log lost books as plain text, as
+  QFEX does lost messages, which may not be book updates.
 - **Giving up is not an event of its own.** After `attempt_limit` reconnects in a
   row, the recorder exits, and its last line is an `ERROR` that says so.
 

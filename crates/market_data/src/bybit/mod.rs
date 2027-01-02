@@ -861,11 +861,10 @@ impl CategoryApp {
             crate::events::BookGap {
                 venue: "bybit",
                 category: Some(self.category.as_str()),
-                symbol: &symbol,
+                symbol: Some(&symbol),
                 channel: Some(&format!("orderbook.{depth}")),
-                expected: None,
                 got: update_id,
-                gaps_in_a_row: None,
+                ..Default::default()
             }
             .log();
             match lane {

@@ -291,9 +291,7 @@ impl CategoryApp {
             || new_config.depth_levels != self.depth_levels
             || new_config.depth_interval != self.depth_interval
         {
-            eprintln!(
-                "Based websocket or depth settings changed; restart required to apply connection settings"
-            );
+            crate::events::restart_required("based", "websocket URL or depth");
             return Ok(());
         }
 
@@ -308,11 +306,7 @@ impl CategoryApp {
         for market in new_markets {
             self.subscribe_market(ws, &market).await?;
             self.add_market(&new_config, market.clone())?;
-            eprintln!(
-                "hot-added Based {} market {}",
-                self.category.as_str(),
-                market.symbol
-            );
+            crate::events::market_added("based", Some(self.category.as_str()), &market.symbol);
         }
         Ok(())
     }

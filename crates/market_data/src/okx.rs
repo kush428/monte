@@ -768,11 +768,12 @@ impl CategoryApp {
                             crate::events::BookGap {
                                 venue: "okx",
                                 category: Some(self.category.as_str()),
-                                symbol: &inst_id,
+                                symbol: Some(&inst_id),
                                 channel: Some(channel),
                                 expected: Some(expected),
                                 got: Some(got),
                                 gaps_in_a_row: Some(market.consecutive_gaps),
+                                ..Default::default()
                             }
                             .log();
                             if !self.resubscribe_books.contains(&inst_id) {
@@ -819,11 +820,12 @@ impl CategoryApp {
                                 crate::events::BookGap {
                                     venue: "okx",
                                     category: Some(self.category.as_str()),
-                                    symbol: &inst_id,
+                                    symbol: Some(&inst_id),
                                     channel: Some(channel),
                                     expected: Some(expected),
                                     got: Some(got),
                                     gaps_in_a_row: Some(market.consecutive_gaps),
+                                    ..Default::default()
                                 }
                                 .log();
                                 if !self.resubscribe_books.contains(&inst_id) {

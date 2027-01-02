@@ -11,6 +11,7 @@ mod wire;
 
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::events::BookLoss;
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, is_print};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
@@ -419,9 +420,7 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url {
-            eprintln!(
-                "Travix websocket URL changed; restart required to apply connection settings"
-            );
+            crate::events::restart_required("travix", "websocket URL");
             return Ok(());
         }
         let new_markets: Vec<MarketConfig> = new_config
@@ -465,7 +464,7 @@ impl App {
                 },
             );
             subscribe_pair(ws, pair_id).await?;
-            eprintln!("hot-added Travix market {venue_symbol} pair_id {pair_id}");
+            crate::events::market_added("travix", None, &venue_symbol);
         }
         Ok(())
     }
@@ -547,7 +546,11 @@ impl App {
 
         if is_snapshot {
             let Some(seq) = sequence else {
-                self.trigger_resync(pair_id, received_timestamp_ns, "snapshot missing sequence")?;
+                self.trigger_resync(
+                    pair_id,
+                    received_timestamp_ns,
+                    &BookLoss::other("snapshot missing sequence"),
+                )?;
                 return Ok(());
             };
             let raw_bids = parse_raw_levels(&contents.bids)?;
@@ -584,7 +587,7 @@ impl App {
                 self.trigger_resync_with_sync_state(
                     pair_id,
                     received_timestamp_ns,
-                    &reason,
+                    &BookLoss::other(reason),
                     was_synced,
                 )?;
                 return Ok(());
@@ -610,7 +613,11 @@ impl App {
             return Ok(());
         }
         let Some(seq) = sequence else {
-            self.trigger_resync(pair_id, received_timestamp_ns, "delta missing sequence")?;
+            self.trigger_resync(
+                pair_id,
+                received_timestamp_ns,
+                &BookLoss::other("delta missing sequence"),
+            )?;
             return Ok(());
         };
         if let (Some(expected_epoch), Some(got_epoch)) =
@@ -618,7 +625,7 @@ impl App {
             && expected_epoch != got_epoch
         {
             let reason = format!("book_epoch changed from {expected_epoch} to {got_epoch}");
-            self.trigger_resync(pair_id, received_timestamp_ns, &reason)?;
+            self.trigger_resync(pair_id, received_timestamp_ns, &BookLoss::other(reason))?;
             return Ok(());
         }
         let last_seq = market.book.last_update_id().unwrap();
@@ -631,7 +638,7 @@ impl App {
                 self.trigger_resync(
                     pair_id,
                     received_timestamp_ns,
-                    "duplicate sequence with mismatched checksum",
+                    &BookLoss::other("duplicate sequence with mismatched checksum"),
                 )?;
             }
             return Ok(());
@@ -641,7 +648,11 @@ impl App {
             self.trigger_resync(
                 pair_id,
                 received_timestamp_ns,
-                &format!("sequence gap: expected {expected_seq}, got {seq}"),
+                &BookLoss::gap(
+                    expected_seq,
+                    Some(seq),
+                    format!("sequence gap: expected {expected_seq}, got {seq}"),
+                ),
             )?;
             return Ok(());
         }
@@ -677,7 +688,7 @@ impl App {
             checksum_algorithm.as_deref(),
             checksum_depth,
         ) {
-            self.trigger_resync(pair_id, received_timestamp_ns, &reason)?;
+            self.trigger_resync(pair_id, received_timestamp_ns, &BookLoss::other(reason))?;
             return Ok(());
         }
 
@@ -701,20 +712,20 @@ impl App {
         &mut self,
         pair_id: i64,
         received_timestamp_ns: i64,
-        reason: &str,
+        loss: &BookLoss,
     ) -> Result<()> {
         let was_synced = self
             .markets_by_pair_id
             .get(&pair_id)
             .is_some_and(|m| m.book.is_synced());
-        self.trigger_resync_with_sync_state(pair_id, received_timestamp_ns, reason, was_synced)
+        self.trigger_resync_with_sync_state(pair_id, received_timestamp_ns, loss, was_synced)
     }
 
     fn trigger_resync_with_sync_state(
         &mut self,
         pair_id: i64,
         received_timestamp_ns: i64,
-        reason: &str,
+        loss: &BookLoss,
         was_synced: bool,
     ) -> Result<()> {
         let Some(market) = self.markets_by_pair_id.get_mut(&pair_id) else {
@@ -722,9 +733,11 @@ impl App {
         };
         market.invalidate_book();
         market.consecutive_gaps = market.consecutive_gaps.saturating_add(1);
-        eprintln!(
-            "Travix {} (pair_id={pair_id}) resync ({}/{}): {reason}",
-            market.config.venue_symbol, market.consecutive_gaps, MAX_CONSECUTIVE_GAPS
+        loss.log(
+            "travix",
+            None,
+            &market.config.venue_symbol,
+            market.consecutive_gaps,
         );
         if was_synced {
             // Emit empty-snapshot unseed marker so live and replay consumers
@@ -744,9 +757,10 @@ impl App {
         }
         if market.consecutive_gaps >= MAX_CONSECUTIVE_GAPS {
             bail!(
-                "Travix {} hit {} consecutive book resyncs ({reason})",
+                "Travix {} hit {} consecutive book resyncs ({})",
                 market.config.venue_symbol,
-                market.consecutive_gaps
+                market.consecutive_gaps,
+                loss.reason
             );
         }
         if !self.resubscribe.contains(&pair_id) {

@@ -305,7 +305,7 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url {
-            eprintln!("Polymarket websocket URL changed; restart required to apply");
+            crate::events::restart_required("polymarket", "websocket URL");
             return Ok(());
         }
         let new_markets: Vec<MarketConfig> = new_config
@@ -321,7 +321,7 @@ impl App {
         let mut labels = Vec::with_capacity(new_markets.len());
         for market in new_markets {
             let token_id = market.token_id.clone();
-            labels.push(market.instrument.clone());
+            labels.push(market.instrument_symbol.clone());
             let runtime = MarketRuntime::new(
                 market,
                 self.schema,
@@ -336,7 +336,9 @@ impl App {
             added.push(token_id);
         }
         self.subscribe_dynamic(ws, &added).await?;
-        eprintln!("hot-added Polymarket markets: {}", labels.join(", "));
+        for label in &labels {
+            crate::events::market_added("polymarket", None, label);
+        }
         Ok(())
     }
 

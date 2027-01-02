@@ -290,11 +290,9 @@ impl CategoryApp {
                 crate::events::BookGap {
                     venue: "binance",
                     category: Some(category.as_str()),
-                    symbol: &symbol,
-                    channel: None,
-                    expected: None,
+                    symbol: Some(&symbol),
                     got: Some(first_update_id),
-                    gaps_in_a_row: None,
+                    ..Default::default()
                 }
                 .log();
                 diff_book.fast_depth.reset();

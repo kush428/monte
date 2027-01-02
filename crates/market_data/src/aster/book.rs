@@ -504,6 +504,12 @@ impl Book {
                 {
                     return Ok(None);
                 }
+                // Before the first diff, the snapshot needs one that spans it.
+                let expected = self
+                    .sync
+                    .linked()
+                    .then(|| self.sync.last_update_id())
+                    .flatten();
                 let outcome = self.sync.handle_diff(DepthDiff {
                     first_update_id: first,
                     final_update_id: u,
@@ -513,7 +519,14 @@ impl Book {
                 let payload = match outcome {
                     DiffOutcome::Buffered { .. } => return Ok(None),
                     DiffOutcome::Gap { .. } => {
-                        eprintln!("Aster {s} depth gap U={first} u={u} pu={pu}, reseeding");
+                        crate::events::BookGap {
+                            venue: "aster",
+                            symbol: Some(s),
+                            expected,
+                            got: Some(pu),
+                            ..Default::default()
+                        }
+                        .log();
                         let was_seeded = self.seeded;
                         self.clear_local();
                         if was_seeded {
@@ -548,7 +561,8 @@ impl Book {
                             }
                         }
                         if let Err(err) = self.check_invariants() {
-                            eprintln!("Aster {s} invalid book ({err}), reseeding");
+                            let reason = format!("invalid book: {err}");
+                            crate::events::book_lost("aster", None, Some(s), &reason, None);
                             if self.seeded {
                                 self.last_invalidation_reason =
                                     Some(InvalidationReason::BookInvariant);

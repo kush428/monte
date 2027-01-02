@@ -636,10 +636,7 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.config.ws_url {
-            eprintln!(
-                "Phoenix ws_url changed ({} -> {}); restart recorder to apply",
-                self.config.ws_url, new_config.ws_url
-            );
+            crate::events::restart_required("phoenix", "websocket URL");
             return Ok(());
         }
         // A relisted or re-specified market must start new segments under
@@ -663,10 +660,7 @@ impl App {
                 &self.publisher,
                 &self.publisher_session_id,
             )?;
-            eprintln!(
-                "hot-added Phoenix market {} ({})",
-                market.instrument_symbol, market.venue_symbol
-            );
+            crate::events::market_added("phoenix", None, &market.venue_symbol);
             added.push(market.venue_symbol.clone());
             self.markets.insert(market.venue_symbol.clone(), runtime);
         }

@@ -367,9 +367,7 @@ impl CategoryApp {
         if new_config.ws_url_for(self.category) != self.ws_url
             || new_config.book_channels != self.book_channels
         {
-            eprintln!(
-                "Bitget websocket or book channels changed; restart required to apply settings"
-            );
+            crate::events::restart_required("bitget", "websocket URL or book channels");
             return Ok(());
         }
         let new_markets: Vec<MarketConfig> = new_config
@@ -398,11 +396,9 @@ impl CategoryApp {
             added_symbols.push(symbol);
         }
         self.subscribe(ws, &added_symbols).await?;
-        eprintln!(
-            "hot-added Bitget {} markets: {}",
-            self.category.as_str(),
-            added_symbols.join(", ")
-        );
+        for symbol in &added_symbols {
+            crate::events::market_added("bitget", Some(self.category.as_str()), symbol);
+        }
         Ok(())
     }
 
@@ -488,17 +484,26 @@ impl CategoryApp {
                     let gaps = market.consecutive_gaps.entry(channel).or_insert(0);
                     *gaps += 1;
                     let symbol = &market.config.venue_symbol;
-                    let message = format!(
-                        "Bitget {} {} {} hit {} consecutive sequence gaps (expected pseq={expected_prev}, got pseq={got_prev:?}, seq={seq})",
-                        self.category.as_str(),
-                        symbol,
-                        channel.as_str(),
-                        *gaps
-                    );
                     if *gaps >= MAX_CONSECUTIVE_GAPS {
-                        terminal_gap = Some(message);
+                        terminal_gap = Some(format!(
+                            "Bitget {} {} {} hit {} consecutive sequence gaps (expected pseq={expected_prev}, got pseq={got_prev:?}, seq={seq})",
+                            self.category.as_str(),
+                            symbol,
+                            channel.as_str(),
+                            *gaps
+                        ));
                     } else {
-                        eprintln!("{message}; resubscribing");
+                        crate::events::BookGap {
+                            venue: "bitget",
+                            category: Some(self.category.as_str()),
+                            symbol: Some(symbol),
+                            channel: Some(channel.as_str()),
+                            expected: Some(expected_prev),
+                            got: got_prev,
+                            gaps_in_a_row: Some(*gaps),
+                            ..Default::default()
+                        }
+                        .log();
                         let entry = (symbol.clone(), channel);
                         if !self.resubscribe.contains(&entry) {
                             self.resubscribe.push(entry);

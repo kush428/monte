@@ -85,7 +85,7 @@ impl BestEffortNatsPublisher {
                 Some(publisher)
             }
             Err(error) => {
-                eprintln!("direct market data disabled: {error:#}");
+                crate::events::publish_direct_disabled(&error);
                 None
             }
         }

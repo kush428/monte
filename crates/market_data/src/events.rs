@@ -82,10 +82,13 @@ impl<'a> ConnectionLog<'a> {
 
 /// A book update that does not follow the one before it, so the book is unusable
 /// until a new snapshot.
+#[derive(Default)]
 pub(crate) struct BookGap<'a> {
     pub venue: &'a str,
     pub category: Option<&'a str>,
-    pub symbol: &'a str,
+    /// None when the venue numbers a whole connection, so that a gap costs
+    /// every book on it.
+    pub symbol: Option<&'a str>,
     /// The venue's name for the book stream, where a market has several.
     pub channel: Option<&'a str>,
     /// The sequence number that should have come, if known, and the one that
@@ -94,6 +97,8 @@ pub(crate) struct BookGap<'a> {
     pub got: Option<i64>,
     /// Gaps in a row on this market, where the recorder stops after too many.
     pub gaps_in_a_row: Option<u32>,
+    /// Gaps not logged since the last one that was, where logging is limited.
+    pub unreported: Option<u64>,
 }
 
 impl BookGap<'_> {
@@ -107,9 +112,73 @@ impl BookGap<'_> {
             expected = self.expected,
             got = self.got,
             gaps_in_a_row = self.gaps_in_a_row,
+            unreported = self.unreported,
             "missed a book update; waiting for a new snapshot"
         );
     }
+}
+
+/// Why a recorder discards a market's book, where it may be more than a gap.
+#[derive(Debug, PartialEq)]
+pub(crate) struct BookLoss {
+    /// For the error that stops the recorder after too many in a row.
+    pub reason: String,
+    /// For a gap, the sequence number expected and the one that came.
+    gap: Option<(i64, Option<i64>)>,
+}
+
+impl BookLoss {
+    pub(crate) const fn gap(expected: i64, got: Option<i64>, reason: String) -> Self {
+        Self {
+            reason,
+            gap: Some((expected, got)),
+        }
+    }
+
+    /// The book cannot be trusted, though no update is known to be missing.
+    pub(crate) fn other(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            gap: None,
+        }
+    }
+
+    /// `in_a_row` counts losses of either kind, this one included.
+    pub(crate) fn log(&self, venue: &str, category: Option<&str>, symbol: &str, in_a_row: u32) {
+        if let Some((expected, got)) = self.gap {
+            return BookGap {
+                venue,
+                category,
+                symbol: Some(symbol),
+                expected: Some(expected),
+                got,
+                gaps_in_a_row: Some(in_a_row),
+                ..BookGap::default()
+            }
+            .log();
+        }
+        book_lost(venue, category, Some(symbol), &self.reason, Some(in_a_row));
+    }
+}
+
+/// A book was discarded, though no update is known to be missing. `symbol` is
+/// None when every book on the connection was.
+pub(crate) fn book_lost(
+    venue: &str,
+    category: Option<&str>,
+    symbol: Option<&str>,
+    reason: &str,
+    gaps_in_a_row: Option<u32>,
+) {
+    warn!(
+        event = "market_data.book.lost",
+        venue,
+        category,
+        symbol,
+        reason,
+        gaps_in_a_row,
+        "discarded the book; waiting for a new snapshot"
+    );
 }
 
 /// The recorder's book does not add up to the venue's checksum.
@@ -191,6 +260,15 @@ pub(crate) fn publish_disabled(cause: Arguments<'_>) {
         event = "market_data.publish.disabled",
         error = cause,
         "live publishing over NATS is disabled"
+    );
+}
+
+/// This recorder's direct socket is off until a restart. NATS is unaffected.
+pub(crate) fn publish_direct_disabled(cause: &dyn Display) {
+    error!(
+        event = "market_data.publish.direct_disabled",
+        error = format_args!("{cause:#}"),
+        "direct market data is disabled"
     );
 }
 
@@ -315,13 +393,15 @@ mod tests {
         BookGap {
             venue: "okx",
             category: Some("swap"),
-            symbol: "BTC-USDT-SWAP",
+            symbol: Some("BTC-USDT-SWAP"),
             channel: Some("books"),
             expected: Some(5),
             got: Some(7),
             gaps_in_a_row: Some(1),
+            unreported: Some(0),
         }
         .log();
+        BookLoss::other("crossed book").log("travix", Some("perp"), "BTC-USD", 1);
         book_checksum_mismatch("kraken", "BTC/USD", 1, 2);
         market_added("okx", Some("swap"), "BTC-USDT-SWAP");
         restart_required("okx", "websocket URL");
@@ -330,6 +410,7 @@ mod tests {
         diagnostic_spool_failed("kuru2", "gap", &cause);
         slow_parse("OKX.BTCUSDTP", 3, 100, 2, "{}");
         publish_disabled(format_args!("no thread"));
+        publish_direct_disabled(&cause);
         publish_serialize_failed(&"bad");
         publish_connect_failed(&"refused");
         publish_connection_dropped(&"closed");
@@ -361,6 +442,20 @@ mod tests {
             .map(|line| line.rsplitn(3, '|').nth(2).unwrap().to_owned() + "|")
             .collect();
         assert_eq!(logged, listed);
+    }
+
+    /// A lost book is a gap only when a sequence number shows one.
+    #[test]
+    fn a_lost_book_is_a_gap_only_when_updates_are_missing() {
+        let recording = Recording::start();
+        BookLoss::gap(5, Some(7), "expected 5, got 7".into()).log("gate", None, "BTC_USDT", 2);
+        BookLoss::other("crossed book").log("travix", None, "BTC-USD", 1);
+        let events = recording.take();
+        assert_eq!(events[0]["event"], "market_data.book.gap");
+        assert_eq!((&*events[0]["expected"], &*events[0]["got"]), ("5", "7"));
+        assert_eq!(events[0]["gaps_in_a_row"], "2");
+        assert_eq!(events[1]["event"], "market_data.book.lost");
+        assert_eq!(events[1]["reason"], "crossed book");
     }
 
     /// What is not known is left out, not logged as empty.
